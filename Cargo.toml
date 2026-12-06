@@ -26,10 +26,10 @@ ntlm = { workspace = true }
 zeroize = "1"
 
 # X.509, shared by `certificate` and `mutual-tls` (ADR-0044) and off unless a
-# technology asks for it, so the sixteen that do not never carry a chain
-# verifier: webpki walks a chain to a trust anchor, checks validity and a
-# CRL, and takes its signature algorithms from ring — the crypto rustls
-# already brought into the estate (ADR-0033). `mint` issues certificates
+# technology asks for it, so the others never carry a chain verifier:
+# webpki walks a chain to a trust anchor, checks validity and a CRL, and
+# takes its signature algorithms from ring — the crypto rustls already
+# brought into the estate (ADR-0033). `mint` issues certificates
 # for tests and ships in no build.
 webpki = { package = "rustls-webpki", version = "0.103", features = ["ring"], optional = true }
 # The DER types webpki takes a chain, anchors and a CRL as.
