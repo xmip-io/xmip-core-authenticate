@@ -307,15 +307,19 @@ mod tests {
         let root = Authority::root("Party Root");
         let issuing = root.intermediate("Party Issuing CA");
         let issued = issuing.issue("party-x.example", NOW - DAY, NOW + DAY);
-        let chain = Chain::from_pem(&issued.pem).expect("a chain");
-        let anchors = Anchors::from_pem(&root.pem()).expect("anchors");
+        let chain = Chain::from_pem(&issued.pem).expect("the minted chain should read");
+        let anchors = Anchors::from_pem(&root.pem()).expect("the root should read as an anchor");
 
-        let path = verify(&chain, &anchors, Usage::ClientAuth, None, NOW).expect("verified");
+        let path = verify(&chain, &anchors, Usage::ClientAuth, None, NOW)
+            .expect("a chain to a held anchor should verify");
         assert_eq!(chain.intermediates().len(), 1);
         assert_eq!(path.certificates().len(), 3, "leaf, intermediate, anchor");
         assert_eq!(
             path.anchor().as_ref(),
-            Chain::from_pem(&root.pem()).expect("root").leaf().as_ref()
+            Chain::from_pem(&root.pem())
+                .expect("the root should read as a chain")
+                .leaf()
+                .as_ref()
         );
         assert!(chain.fingerprint().starts_with("SHA256:"));
         assert_eq!(chain.fingerprint().len(), 7 + 64);
@@ -326,7 +330,7 @@ mod tests {
             .chain(chain.intermediates())
             .map(AsRef::as_ref)
             .collect();
-        let handed = Chain::from_der(&der).expect("a chain");
+        let handed = Chain::from_der(&der).expect("the minted chain should read");
         assert!(verify(&handed, &anchors, Usage::ClientAuth, None, NOW).is_ok());
         assert!(Chain::from_der(&[]).is_err());
     }
@@ -336,10 +340,12 @@ mod tests {
         let root = Authority::root("Party Root");
         let stranger = Authority::root("Somebody Else");
         let issued = root.issue("party-x.example", NOW - DAY, NOW + DAY);
-        let chain = Chain::from_pem(&issued.pem).expect("a chain");
-        let anchors = Anchors::from_pem(&stranger.pem()).expect("anchors");
+        let chain = Chain::from_pem(&issued.pem).expect("the minted chain should read");
+        let anchors =
+            Anchors::from_pem(&stranger.pem()).expect("the root should read as an anchor");
 
-        let failure = verify(&chain, &anchors, Usage::ClientAuth, None, NOW).expect_err("refused");
+        let failure = verify(&chain, &anchors, Usage::ClientAuth, None, NOW)
+            .expect_err("a chain to an anchor not held should be refused");
         assert!(failure.message.contains("no trust anchor"), "{failure}");
     }
 
@@ -347,28 +353,31 @@ mod tests {
     fn an_expired_certificate_is_refused_by_the_clock_it_is_given() {
         let root = Authority::root("Party Root");
         let issued = root.issue("party-x.example", NOW - 2 * DAY, NOW - DAY);
-        let chain = Chain::from_pem(&issued.pem).expect("a chain");
-        let anchors = Anchors::from_pem(&root.pem()).expect("anchors");
+        let chain = Chain::from_pem(&issued.pem).expect("the minted chain should read");
+        let anchors = Anchors::from_pem(&root.pem()).expect("the root should read as an anchor");
 
-        let failure = verify(&chain, &anchors, Usage::ClientAuth, None, NOW).expect_err("refused");
+        let failure = verify(&chain, &anchors, Usage::ClientAuth, None, NOW)
+            .expect_err("an expired certificate should be refused");
         assert!(failure.message.contains("expired"), "{failure}");
-        verify(&chain, &anchors, Usage::ClientAuth, None, NOW - DAY - 1).expect("was valid then");
+        verify(&chain, &anchors, Usage::ClientAuth, None, NOW - DAY - 1)
+            .expect("the certificate should verify while it was valid");
     }
 
     #[test]
     fn no_anchor_held_is_said_before_any_chain_is_read() {
         let root = Authority::root("Party Root");
         let issued = root.issue("party-x.example", NOW - DAY, NOW + DAY);
-        let chain = Chain::from_pem(&issued.pem).expect("a chain");
+        let chain = Chain::from_pem(&issued.pem).expect("the minted chain should read");
 
-        let failure =
-            verify(&chain, &Anchors::default(), Usage::ClientAuth, None, NOW).expect_err("refused");
+        let failure = verify(&chain, &Anchors::default(), Usage::ClientAuth, None, NOW)
+            .expect_err("a node holding no anchor should refuse every chain");
         assert!(failure.message.contains("no trust anchor"), "{failure}");
     }
 
     #[test]
     fn text_with_no_certificate_block_is_not_a_chain() {
-        let failure = Chain::from_pem("MIIB").expect_err("not a chain");
+        let failure = Chain::from_pem("MIIB")
+            .expect_err("text with no certificate block should not be a chain");
         assert!(
             failure.message.contains("no CERTIFICATE block"),
             "{failure}"

@@ -16,6 +16,7 @@
 //! window at both ends: how far another clock may be off from this one.
 
 use std::fmt;
+use std::time::Duration;
 
 use xcore::{Clock as _, SystemClock};
 
@@ -89,12 +90,13 @@ impl Clock {
     }
 }
 
+/// The time it reads in place of where it reads it from.
 impl fmt::Debug for Clock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Clock")
             .field("now", &self.now())
             .field("leeway", &self.leeway)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -103,6 +105,14 @@ impl fmt::Debug for Clock {
 #[must_use]
 pub fn now() -> i64 {
     SystemClock.unix_seconds()
+}
+
+/// `duration` in the whole seconds a window counts: a leeway or a clock
+/// skew a Receive Location gives. One longer than an `i64` of seconds
+/// forgives everything, as the longest one there is.
+#[must_use]
+pub fn seconds(duration: Duration) -> i64 {
+    i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
 }
 
 /// When a credential is valid: from `not_before`, until `not_on_or_after`.
@@ -216,5 +226,11 @@ mod tests {
         assert!(now() > 1_790_000_000);
         let pinned = clock(0).forgiving(30);
         assert_eq!((pinned.now(), pinned.leeway()), (NOW, 30));
+    }
+
+    #[test]
+    fn a_duration_counts_in_whole_seconds_and_the_longest_forgives_everything() {
+        assert_eq!(seconds(Duration::from_millis(90_500)), 90);
+        assert_eq!(seconds(Duration::MAX), i64::MAX);
     }
 }

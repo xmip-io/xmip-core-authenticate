@@ -210,6 +210,7 @@ pub trait Presenter: Send + Sync {
 }
 
 /// A one-shot presentation: what it says once, then nothing.
+#[derive(Debug)]
 pub struct Once(Option<Said>);
 
 impl Once {
@@ -322,11 +323,8 @@ impl Presenters {
 
 impl fmt::Debug for Presenters {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let named: Vec<String> = self
-            .mechanisms()
-            .iter()
-            .map(|mechanism| mechanism.name().to_string())
-            .collect();
+        let mechanisms = self.mechanisms();
+        let named: Vec<&str> = mechanisms.iter().map(Mechanism::name).collect();
         f.debug_tuple("Presenters").field(&named).finish()
     }
 }

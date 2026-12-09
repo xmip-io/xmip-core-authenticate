@@ -189,8 +189,10 @@ impl Verifier {
 #[derive(Debug)]
 pub struct CredentialStore {
     iterations: u32,
-    verifiers: HashMap<(String, Sha), Verifier>,
-    ha1: HashMap<(String, String, String), String>,
+    /// Each username's verifiers, one a hash.
+    verifiers: HashMap<String, Vec<Verifier>>,
+    /// Each username's `HA1`s: the realm, the algorithm, the `HA1`.
+    ha1: HashMap<String, Vec<(String, String, String)>>,
     /// Verified against when the username is unknown, so that an unknown
     /// name costs the same time as a wrong password.
     decoy: Verifier,
@@ -256,8 +258,9 @@ impl CredentialStore {
 
     /// Enroll a verifier derived elsewhere, under its hash.
     pub fn insert_verifier(&mut self, username: &str, verifier: Verifier) {
-        self.verifiers
-            .insert((username.to_string(), verifier.sha()), verifier);
+        let held = self.verifiers.entry(username.to_string()).or_default();
+        held.retain(|kept| kept.sha() != verifier.sha());
+        held.push(verifier);
     }
 
     /// The SHA-256 verifier enrolled under `username`.
@@ -270,24 +273,21 @@ impl CredentialStore {
     /// exchange of that hash.
     #[must_use]
     pub fn verifier_under(&self, sha: Sha, username: &str) -> Option<&Verifier> {
-        self.verifiers.get(&(username.to_string(), sha))
+        self.verifiers
+            .get(username)?
+            .iter()
+            .find(|verifier| verifier.sha() == sha)
     }
 
     /// Whether `username` is enrolled under any hash.
     #[must_use]
     pub fn contains(&self, username: &str) -> bool {
-        self.verifiers
-            .keys()
-            .any(|(enrolled, _)| enrolled == username)
+        self.verifiers.contains_key(username)
     }
 
     /// The usernames enrolled, each once, in order.
     pub fn usernames(&self) -> impl Iterator<Item = &str> {
-        let names: BTreeSet<&str> = self
-            .verifiers
-            .keys()
-            .map(|(name, _)| name.as_str())
-            .collect();
+        let names: BTreeSet<&str> = self.verifiers.keys().map(String::as_str).collect();
         names.into_iter()
     }
 
@@ -298,12 +298,13 @@ impl CredentialStore {
     /// the store does not say which names it knows.
     #[must_use]
     pub fn verify(&self, username: &str, password: &str) -> bool {
-        match self.verifier(username) {
-            Some(verifier) => verifier.matches(password),
-            None => {
-                let _ = self.decoy.matches(password);
-                false
-            }
+        if let Some(verifier) = self.verifier(username) {
+            verifier.matches(password)
+        } else {
+            // The decoy's answer is dropped and its derivation still made:
+            // `black_box` keeps the compiler from leaving it out.
+            std::hint::black_box(self.decoy.matches(password));
+            false
         }
     }
 
@@ -311,14 +312,13 @@ impl CredentialStore {
     /// as lower-case hexadecimal, for `realm` and `algorithm` ([`MD5`] or
     /// [`SHA_256`]).
     pub fn insert_ha1(&mut self, username: &str, realm: &str, algorithm: &str, ha1: &str) {
-        self.ha1.insert(
-            (
-                username.to_string(),
-                realm.to_string(),
-                algorithm.to_string(),
-            ),
+        let held = self.ha1.entry(username.to_string()).or_default();
+        held.retain(|(kept, by, _)| (kept.as_str(), by.as_str()) != (realm, algorithm));
+        held.push((
+            realm.to_string(),
+            algorithm.to_string(),
             ha1.to_ascii_lowercase(),
-        );
+        ));
     }
 
     /// Compute and keep the SHA-256 `HA1` for `realm`:
@@ -333,12 +333,10 @@ impl CredentialStore {
     #[must_use]
     pub fn ha1(&self, username: &str, realm: &str, algorithm: &str) -> Option<&str> {
         self.ha1
-            .get(&(
-                username.to_string(),
-                realm.to_string(),
-                algorithm.to_string(),
-            ))
-            .map(String::as_str)
+            .get(username)?
+            .iter()
+            .find(|(kept, by, _)| kept == realm && by == algorithm)
+            .map(|(_, _, ha1)| ha1.as_str())
     }
 }
 
@@ -387,7 +385,9 @@ mod tests {
     fn the_password_and_the_salted_password_are_not_kept() {
         let mut store = CredentialStore::with_iterations(ITERATIONS);
         store.insert("alice", "pencil");
-        let verifier = store.verifier("alice").expect("enrolled");
+        let verifier = store
+            .verifier("alice")
+            .expect("the user inserted should be enrolled");
         let printed = format!("{verifier:?}");
         assert!(!printed.contains("pencil"));
         let salted = salted_password(b"pencil", verifier.salt(), ITERATIONS);
@@ -406,8 +406,12 @@ mod tests {
         let mut store = CredentialStore::with_iterations(ITERATIONS);
         store.insert("alice", "pencil");
         store.insert("carol", "pencil");
-        let alice = store.verifier("alice").expect("enrolled");
-        let carol = store.verifier("carol").expect("enrolled");
+        let alice = store
+            .verifier("alice")
+            .expect("the user inserted should be enrolled");
+        let carol = store
+            .verifier("carol")
+            .expect("the user inserted should be enrolled");
         assert_ne!(alice.salt(), carol.salt());
         assert_ne!(alice.stored_key(), carol.stored_key());
     }
@@ -438,7 +442,7 @@ mod tests {
         assert!(store.verify("alice", "pencil"));
         let longer = store
             .verifier_under(Sha::Sha512, "alice")
-            .expect("enrolled");
+            .expect("the user inserted should be enrolled");
         assert_eq!((longer.sha(), longer.stored_key().len()), (Sha::Sha512, 64));
         assert!(longer.matches("pencil") && !longer.matches("pen"));
         assert_eq!(store.usernames().collect::<Vec<_>>(), ["alice"]);

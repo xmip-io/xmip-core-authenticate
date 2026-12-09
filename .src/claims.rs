@@ -157,7 +157,8 @@ mod tests {
     fn an_expectation_needs_both_an_issuer_and_an_audience() {
         assert!(Expected::new("", "xmip").is_err());
         assert!(Expected::new("https://issuer.example", " ").is_err());
-        let expected = Expected::new("https://issuer.example", "xmip").expect("both");
+        let expected = Expected::new("https://issuer.example", "xmip")
+            .expect("an issuer and an audience should make an expectation");
         assert_eq!(
             (expected.issuer(), expected.audience()),
             ("https://issuer.example", "xmip")
@@ -166,15 +167,18 @@ mod tests {
 
     #[test]
     fn another_issuer_or_audience_is_refused_naming_the_one_expected() {
-        let expected = Expected::new("https://issuer.example", "xmip").expect("both");
+        let expected = Expected::new("https://issuer.example", "xmip")
+            .expect("an issuer and an audience should make an expectation");
 
         expected
             .issued("the token", Some("https://issuer.example"))
-            .expect("the issuer expected");
-        let issuer = expected.issued("the token", None).expect_err("none");
+            .expect("the issuer expected should be taken");
+        let issuer = expected
+            .issued("the token", None)
+            .expect_err("a token naming no issuer should be refused");
         let audience = expected
             .addressed("the assertion", ["other", "else"])
-            .expect_err("another");
+            .expect_err("an assertion for another audience should be refused");
 
         assert_eq!(
             issuer.message,
@@ -186,13 +190,15 @@ mod tests {
         );
         expected
             .addressed("the token", ["other", "xmip"])
-            .expect("one of them is the audience");
+            .expect("a token naming the audience among others should be taken");
     }
 
     #[test]
     fn a_credential_without_an_expiry_is_refused_and_one_past_it_is_too() {
-        let missing = current("the token", &clock(), None, ("exp", None)).expect_err("no exp");
-        let late = current("the token", &clock(), None, ("exp", Some(NOW))).expect_err("late");
+        let missing = current("the token", &clock(), None, ("exp", None))
+            .expect_err("a token without an expiry should be refused");
+        let late = current("the token", &clock(), None, ("exp", Some(NOW)))
+            .expect_err("a token at its expiry should be refused");
 
         assert_eq!(
             missing.message,
@@ -202,7 +208,9 @@ mod tests {
             late.message,
             "the token expired at 1800000000 and it is 1800000000"
         );
-        current("the token", &clock(), Some(NOW), ("exp", Some(NOW + 1))).expect("current");
-        within("the answer", &clock(), Window::default()).expect("an open window");
+        current("the token", &clock(), Some(NOW), ("exp", Some(NOW + 1)))
+            .expect("a token inside its window should be current");
+        within("the answer", &clock(), Window::default())
+            .expect("an open window should hold every instant");
     }
 }

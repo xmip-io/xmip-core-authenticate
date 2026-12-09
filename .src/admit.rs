@@ -198,7 +198,7 @@ pub trait Gates: Send + Sync {
     /// # Errors
     ///
     /// Where a gate refuses the claim, saying which and why.
-    fn pass(&self, claim: &Presented) -> Result<(), String>;
+    fn pass(&self, claim: &Presented) -> Result<(), AuthenticateError>;
 }
 
 /// The gates of a far end that stands alone, its mechanisms'
@@ -224,23 +224,22 @@ impl fmt::Debug for Proving {
 impl Gates for Proving {
     /// The words of the authenticator's own refusal pass on as they are: a
     /// far end may answer a code they open with, Service Bus's.
-    fn pass(&self, claim: &Presented) -> Result<(), String> {
-        let refused = |why: &str| {
-            format!(
+    fn pass(&self, claim: &Presented) -> Result<(), AuthenticateError> {
+        let refused = |why: &dyn fmt::Display| {
+            AuthenticateError::new(format!(
                 "the {} gate does not prove '{}': {why}",
                 claim.mechanism.name(),
                 claim.value
-            )
+            ))
         };
         let authenticator = self
             .0
             .iter()
             .find(|authenticator| authenticator.mechanism() == claim.mechanism)
-            .ok_or_else(|| refused("no gate here checks it"))?;
-        match authenticator.verify(claim) {
-            Ok(Verified::Proven) => Ok(()),
-            Ok(verdict) => Err(refused(&format!("{verdict:?}"))),
-            Err(failure) => Err(failure.message),
+            .ok_or_else(|| refused(&"no gate here checks it"))?;
+        match authenticator.verify(claim)? {
+            Verified::Proven => Ok(()),
+            verdict => Err(refused(&format_args!("{verdict:?}"))),
         }
     }
 }
@@ -311,7 +310,7 @@ impl Admitting for Passing {
                     user: claim.value,
                     last: self.claiming.last(),
                 },
-                Err(why) => Answer::Refused(why),
+                Err(why) => Answer::Refused(why.message),
             },
             Err(failure) => Answer::Refused(failure.message),
         }

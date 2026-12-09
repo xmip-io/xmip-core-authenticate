@@ -58,9 +58,7 @@ pub fn user_principal_of(
     Ok(other
         .into_iter()
         .filter(|(kind, _)| kind == UPN)
-        .find_map(|(_, value)| {
-            utf8_within(&value).and_then(|text| UserPrincipalName::parse(&text))
-        }))
+        .find_map(|(_, value)| utf8_within(&value).and_then(UserPrincipalName::parse)))
 }
 
 /// Whether a certificate names the claim: as its subject, as one of its
@@ -93,11 +91,11 @@ const UPN: &[u32] = &[1, 3, 6, 1, 4, 1, 311, 20, 2, 3];
 /// The text of an otherName value: `[0] EXPLICIT UTF8String`, two headers
 /// and a string read by the estate's X.690 reader (`xmip-core-library-asn1`),
 /// which this file read again, two length bytes at most, until 2026-09-28.
-fn utf8_within(value: &[u8]) -> Option<String> {
+fn utf8_within(value: &[u8]) -> Option<&str> {
     let (inner, _) = asn1::expect(value, 0xA0).ok()?;
     let (text, _) = asn1::expect(inner, 0x0C).ok()?;
 
-    String::from_utf8(text.to_vec()).ok()
+    core::str::from_utf8(text).ok()
 }
 
 #[cfg(test)]
@@ -111,33 +109,51 @@ mod tests {
     fn a_smart_card_certificate_names_its_user_in_either_spelling() {
         let root = Authority::root("Party Root");
         let issued = root.issue_for_user("jane", "Jane@Party-X.Example", NOW - 10, NOW + 10);
-        let chain = super::super::Chain::from_pem(&issued.pem).expect("a chain");
+        let chain =
+            super::super::Chain::from_pem(&issued.pem).expect("the minted chain should read");
 
         let carried = user_principal_of(chain.leaf())
-            .expect("read")
-            .expect("a user principal name");
+            .expect("the leaf should read as X.509")
+            .expect("the leaf should carry a user principal name");
         assert_eq!(carried.to_string(), "Jane@party-x.example");
-        assert!(names(chain.leaf(), "jane@party-x.example").expect("read"));
-        assert!(names(chain.leaf(), "PARTY-X.EXAMPLE\\JANE").expect("read"));
-        assert!(!names(chain.leaf(), "john@party-x.example").expect("read"));
+        assert!(
+            names(chain.leaf(), "jane@party-x.example").expect("the leaf should read as X.509")
+        );
+        assert!(
+            names(chain.leaf(), "PARTY-X.EXAMPLE\\JANE").expect("the leaf should read as X.509")
+        );
+        assert!(
+            !names(chain.leaf(), "john@party-x.example").expect("the leaf should read as X.509")
+        );
 
         let plain = root.issue("party-x.example", NOW - 10, NOW + 10);
-        let chain = super::super::Chain::from_pem(&plain.pem).expect("a chain");
-        assert!(user_principal_of(chain.leaf()).expect("read").is_none());
+        let chain =
+            super::super::Chain::from_pem(&plain.pem).expect("the minted chain should read");
+        assert!(
+            user_principal_of(chain.leaf())
+                .expect("the leaf should read as X.509")
+                .is_none()
+        );
     }
 
     #[test]
     fn a_certificate_names_its_subject_and_its_dns_names_and_nothing_else() {
         let root = Authority::root("Party Root");
         let issued = root.issue("party-x.example", NOW - 10, NOW + 10);
-        let chain = super::super::Chain::from_pem(&issued.pem).expect("a chain");
+        let chain =
+            super::super::Chain::from_pem(&issued.pem).expect("the minted chain should read");
 
         assert_eq!(
-            subject_of(chain.leaf()).expect("a subject").to_string(),
+            subject_of(chain.leaf())
+                .expect("the leaf should name a subject")
+                .to_string(),
             "CN=party-x.example,O=Party X"
         );
-        assert!(names(chain.leaf(), "O=Party X,CN=party-x.example").expect("read"));
-        assert!(names(chain.leaf(), "PARTY-X.example").expect("read"));
-        assert!(!names(chain.leaf(), "CN=party-y.example").expect("read"));
+        assert!(
+            names(chain.leaf(), "O=Party X,CN=party-x.example")
+                .expect("the leaf should read as X.509")
+        );
+        assert!(names(chain.leaf(), "PARTY-X.example").expect("the leaf should read as X.509"));
+        assert!(!names(chain.leaf(), "CN=party-y.example").expect("the leaf should read as X.509"));
     }
 }

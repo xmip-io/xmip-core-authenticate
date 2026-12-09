@@ -48,10 +48,11 @@ impl Issued {
     /// with SHA-256, the signature in DER.
     ///
     /// # Panics
+    ///
     /// Signing fails.
     #[must_use]
     pub fn sign(&self, data: &[u8]) -> Vec<u8> {
-        rcgen::SigningKey::sign(&self.key, data).expect("a signature")
+        rcgen::SigningKey::sign(&self.key, data).expect("the leaf's key should sign")
     }
 
     /// `claim` with the proof its holder gives for an arrival carrying

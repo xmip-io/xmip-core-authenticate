@@ -98,7 +98,9 @@ mod tests {
         let passed = Presented::passed(mechanism::broker(), "orders")
             .with_evidence(BROKER, "broker.example")
             .with_proof(BROKER_CONNECTION, VERIFIED);
-        let refused = Broker.verify(&passed).expect_err("passed");
+        let refused = Broker
+            .verify(&passed)
+            .expect_err("a passed sender should be refused");
         assert!(refused.message.contains("passed"), "{}", refused.message);
 
         assert!(Broker.verify(&delivered(" ")).is_err());

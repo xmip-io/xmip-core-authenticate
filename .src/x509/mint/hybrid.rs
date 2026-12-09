@@ -22,7 +22,10 @@ pub(super) fn sign(
     alt_signer: &PqdsaKeyPair,
     classical: &dyn Fn(CertificateParams, &KeyPair) -> Certificate,
 ) -> Certificate {
-    let public: PublicKeyX509Der<'_> = own_alt.public_key().as_der().expect("an SPKI");
+    let public: PublicKeyX509Der<'_> = own_alt
+        .public_key()
+        .as_der()
+        .expect("the ML-DSA public key should encode as an SPKI");
     params
         .custom_extensions
         .push(CustomExtension::from_oid_content(
@@ -37,15 +40,16 @@ pub(super) fn sign(
         ));
 
     let draft = classical(params.clone(), key);
-    let signed = der::pre_tbs(draft.der()).expect("a pre-TBS");
+    let signed = der::pre_tbs(draft.der()).expect("the draft's pre-TBS should be made");
     let mut signature = vec![0u8; 8_192];
     let length = alt_signer
         .sign(&signed, &mut signature)
-        .expect("an ML-DSA signature");
-    signature.truncate(length);
+        .expect("the ML-DSA key should sign the pre-TBS");
 
-    let mut bits = vec![0u8];
-    bits.extend(signature);
+    // A BIT STRING's contents: no unused bits, then the signature.
+    let mut bits = Vec::with_capacity(1 + length);
+    bits.push(0);
+    bits.extend_from_slice(&signature[..length]);
     params
         .custom_extensions
         .push(CustomExtension::from_oid_content(

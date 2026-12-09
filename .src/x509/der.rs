@@ -8,7 +8,7 @@
 //! copy of until 2026-09-22.
 
 use crate::AuthenticateError;
-use asn1::{OBJECT_IDENTIFIER, SEQUENCE, context, read, read_all, tlv};
+use asn1::{OBJECT_IDENTIFIER, SEQUENCE, context, read, read_all, tlv, write_tlv};
 
 /// `[0] EXPLICIT Version`.
 const VERSION: u8 = context(0, true);
@@ -42,9 +42,13 @@ pub(super) fn pre_tbs(certificate: &[u8]) -> Result<Vec<u8>, AuthenticateError> 
         }
 
         if *tag == EXTENSIONS {
-            contents.extend(tlv(EXTENSIONS, &without_alt_signature_value(value)?));
+            write_tlv(
+                &mut contents,
+                EXTENSIONS,
+                &without_alt_signature_value(value)?,
+            );
         } else {
-            contents.extend(tlv(*tag, value));
+            write_tlv(&mut contents, *tag, value);
         }
     }
 
@@ -64,7 +68,7 @@ fn without_alt_signature_value(explicit: &[u8]) -> Result<Vec<u8>, AuthenticateE
         };
 
         if oid != ALT_SIGNATURE_VALUE {
-            kept.extend(tlv(tag, extension));
+            write_tlv(&mut kept, tag, extension);
         }
     }
 
@@ -82,7 +86,7 @@ mod tests {
 
         let long = tlv(0x04, &[7; 300]);
         assert_eq!(&long[..4], &[0x04, 0x82, 0x01, 0x2C]);
-        let (tag, value, rest) = read(&long).expect("read");
+        let (tag, value, rest) = read(&long).expect("a long form length should read");
         assert_eq!((tag, value.len(), rest.len()), (0x04, 300, 0));
     }
 
@@ -108,13 +112,13 @@ mod tests {
         .concat();
         let certificate = tlv(SEQUENCE, &tlv(SEQUENCE, &tbs));
 
-        let pre = pre_tbs(&certificate).expect("pre-TBS");
-        let (_, contents, _) = read(&pre).expect("a SEQUENCE");
-        let fields = read_all(contents).expect("fields");
+        let pre = pre_tbs(&certificate).expect("the certificate's pre-TBS should be made");
+        let (_, contents, _) = read(&pre).expect("the pre-TBS should be a SEQUENCE");
+        let fields = read_all(contents).expect("the pre-TBS's fields should read");
 
         assert_eq!(fields.len(), 3, "version, serial, extensions");
         assert_eq!(fields[2].0, EXTENSIONS);
-        let (_, list, _) = read(fields[2].1).expect("extensions");
+        let (_, list, _) = read(fields[2].1).expect("the extensions should read");
         assert_eq!(list, other.as_slice());
     }
 }
