@@ -111,6 +111,9 @@ several modules here present or check; it re-exports those the identify
 capability declares for every module that reads or checks them
 (`identify::mechanism`). A mechanism one module here implements alone is
 declared by that module's `mechanism()`, as `basic`'s is.
+`mechanism::declared()` is every one the capability declares, its own and
+identify's, each once: what the runtime hands the Security Report to find
+a cluster's mechanisms by (ADR-0022, amendment 2026-12-09).
 
 ## The gate
 

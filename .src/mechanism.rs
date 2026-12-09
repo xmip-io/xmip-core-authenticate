@@ -55,6 +55,17 @@ pub fn password() -> Mechanism {
     Mechanism::declare(MODULE, "password", SharedSecret, Transport, Authenticates)
 }
 
+/// Every mechanism declared here and by the identify capability, each
+/// once: what a program linking the capability names a mechanism by before
+/// it links a module of its own, as the Security Report reads a cluster's
+/// identity contexts by (ADR-0022, amendment 2026-12-09).
+#[must_use]
+pub fn declared() -> Vec<Mechanism> {
+    let mut declared = identify::mechanism::declared();
+    declared.extend([peer_credentials(), circumstance(), password()]);
+    declared
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,5 +83,14 @@ mod tests {
     fn a_kernel_vouched_identity_is_never_presented_and_still_proves_most() {
         assert_eq!(peer_credentials().class(), HighAssurance);
         assert_eq!(peer_credentials().module(), "xmip-core-authenticate");
+    }
+
+    #[test]
+    fn every_mechanism_of_the_capability_is_declared_once() {
+        let declared = declared();
+        let collected = xcore::mechanism::Declared::collect(declared.clone());
+        assert!(collected.is_ok(), "{collected:?}");
+        assert!(declared.contains(&circumstance()));
+        assert!(declared.contains(&identify::mechanism::mutual_tls()));
     }
 }
