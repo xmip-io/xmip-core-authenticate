@@ -60,6 +60,7 @@ pub fn same_account(
 mod tests {
     use super::*;
     use crate::mechanism;
+    use std::assert_matches;
     use xcore::{Assurance::Authenticates, IdentityClass::SharedSecret, Layer::Transport};
 
     fn claim(value: &str) -> Presented {
@@ -76,8 +77,11 @@ mod tests {
             Transport,
             Authenticates,
         );
-        assert!(user_claim(&claim("jane"), &ldap).is_ok());
-        assert!(user_claim(&Presented::passed(ldap.clone(), "jane"), &ldap).is_ok());
+        assert_matches!(user_claim(&claim("jane"), &ldap), Ok(()));
+        assert_matches!(
+            user_claim(&Presented::passed(ldap.clone(), "jane"), &ldap),
+            Ok(())
+        );
         let other = user_claim(&Presented::passed(mechanism::bearer(), "jane"), &ldap)
             .expect_err("another mechanism's claim should be refused");
         assert!(other.message.contains("'bearer'"), "{other}");
@@ -89,8 +93,8 @@ mod tests {
             .expect("jane@partyx should read as a principal");
         let same = claim("jane").with_evidence(PRINCIPAL_USER, "PARTYX\\jane");
         let other = claim("jane").with_evidence(PRINCIPAL_USER, "mallory@partyx");
-        assert!(same_account(&same, &read).is_ok());
-        assert!(same_account(&claim("jane"), &read).is_ok());
+        assert_matches!(same_account(&same, &read), Ok(()));
+        assert_matches!(same_account(&claim("jane"), &read), Ok(()));
         let refused = same_account(&other, &read)
             .expect_err("evidence naming another account should be refused");
         assert!(

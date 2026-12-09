@@ -5,6 +5,11 @@
 //! verify chains each need a chain to verify, and a chain minted here is one
 //! they all read the same way (ADR-0044). Every key is fresh per authority,
 //! so no test fixture is a secret anyone holds.
+#![expect(
+    clippy::expect_used,
+    reason = "a fixture for tests, behind a feature no build turns on: one that cannot be \
+              minted fails the test that asked for it, which is what a test should hear"
+)]
 
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, CertificateRevocationListParams, DnType,
@@ -15,7 +20,7 @@ use std::fmt;
 use time::OffsetDateTime;
 
 #[cfg(feature = "x509-alt")]
-use aws_lc_rs::signature::{ML_DSA_65_SIGNING, PqdsaKeyPair};
+use aws_lc_rs::signature::PqdsaKeyPair;
 
 /// An authority that issues: a root, or an intermediate beneath one.
 pub struct Authority {
@@ -140,7 +145,7 @@ impl Authority {
         if self.root {
             return Vec::new();
         }
-        let mut above = Vec::with_capacity(1 + self.above.len());
+        let mut above = Vec::with_capacity(self.above.len().saturating_add(1));
         above.push(self.certificate.pem());
         above.extend(self.above.iter().cloned());
         above
@@ -223,14 +228,14 @@ impl Authority {
     pub fn crl(&self, revoked: &[&Issued], now: i64) -> String {
         let params = CertificateRevocationListParams {
             this_update: instant(now),
-            next_update: instant(now + 86_400),
+            next_update: instant(now.saturating_add(86_400)),
             crl_number: fresh_serial(),
             issuing_distribution_point: None,
             revoked_certs: revoked
                 .iter()
                 .map(|issued| RevokedCertParams {
                     serial_number: issued.serial.clone(),
-                    revocation_time: instant(now - 1),
+                    revocation_time: instant(now.saturating_sub(1)),
                     reason_code: None,
                     invalidity_date: None,
                 })
@@ -279,100 +284,7 @@ impl Authority {
     }
 }
 
-#[cfg(feature = "x509-alt")]
-impl Authority {
-    /// A hybrid root: self-signed classically and alternative-signed by its
-    /// own ML-DSA-65 key, which it carries in `subjectAltPublicKeyInfo`.
-    ///
-    /// # Panics
-    ///
-    /// Key generation or signing fails.
-    #[must_use]
-    pub fn hybrid_root(name: &str) -> Self {
-        let key = KeyPair::generate().expect("a key pair should generate");
-        let alt =
-            PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).expect("an ML-DSA key should generate");
-        let params = authority_params(name);
-        let certificate = hybrid::sign(params.clone(), &key, &alt, &alt, &|params, key| {
-            params
-                .self_signed(key)
-                .expect("the root should sign itself")
-        });
-
-        Self {
-            certificate,
-            issuer: Issuer::new(params, key),
-            root: true,
-            above: Vec::new(),
-            alt: Some(alt),
-        }
-    }
-
-    /// A hybrid intermediate this hybrid authority signs both ways.
-    ///
-    /// # Panics
-    ///
-    /// This authority is not hybrid, or key generation or signing fails.
-    #[must_use]
-    pub fn hybrid_intermediate(&self, name: &str) -> Self {
-        let key = KeyPair::generate().expect("a key pair should generate");
-        let alt =
-            PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).expect("an ML-DSA key should generate");
-        let signer = self
-            .alt
-            .as_ref()
-            .expect("an authority signing a hybrid intermediate should be hybrid");
-        let params = authority_params(name);
-        let certificate = hybrid::sign(params.clone(), &key, &alt, signer, &|params, key| {
-            params
-                .signed_by(key, &self.issuer)
-                .expect("the authority should sign the intermediate")
-        });
-
-        Self {
-            certificate,
-            issuer: Issuer::new(params, key),
-            root: false,
-            above: self.chain_above(),
-            alt: Some(alt),
-        }
-    }
-
-    /// A leaf this authority signs classically whose alternative signature
-    /// is another hybrid authority's: a forgery, for a test to refuse.
-    ///
-    /// # Panics
-    ///
-    /// The other authority is not hybrid, or key generation or signing fails.
-    #[must_use]
-    pub fn issue_alt_signed_by(
-        &self,
-        alt_signer: &Self,
-        common_name: &str,
-        not_before: i64,
-        not_after: i64,
-    ) -> Issued {
-        let key = KeyPair::generate().expect("a key pair should generate");
-        let params = leaf_params(common_name, not_before, not_after);
-        let certificate = self.sign_leaf_by(params.clone(), &key, alt_signer);
-        self.issued(&certificate, &params, key)
-    }
-
-    /// The leaf signed by this authority, classically, and alternative-signed
-    /// by `signer`.
-    fn sign_leaf_by(&self, params: CertificateParams, key: &KeyPair, signer: &Self) -> Certificate {
-        let alt =
-            PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).expect("an ML-DSA key should generate");
-        let by = signer
-            .alt
-            .as_ref()
-            .expect("the authority alternative-signing a leaf should be hybrid");
-        hybrid::sign(params, key, &alt, by, &|params, key| {
-            self.classical(&params, key)
-        })
-    }
-}
-
+// The hybrid authorities, and the two-pass signing they take.
 #[cfg(feature = "x509-alt")]
 mod hybrid;
 

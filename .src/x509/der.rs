@@ -33,7 +33,13 @@ pub(super) fn pre_tbs(certificate: &[u8]) -> Result<Vec<u8>, AuthenticateError> 
         return Err(AuthenticateError::new("tbsCertificate is a SEQUENCE"));
     };
     let fields = read_all(tbs)?;
-    let signature_at = usize::from(fields.first().is_some_and(|(tag, _)| *tag == VERSION)) + 1;
+    // The `signature` field follows the serial, and the serial the version
+    // where there is one.
+    let signature_at = if fields.first().is_some_and(|(tag, _)| *tag == VERSION) {
+        2
+    } else {
+        1
+    };
     let mut contents = Vec::with_capacity(tbs.len());
 
     for (index, (tag, value)) in fields.iter().enumerate() {

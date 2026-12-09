@@ -1,3 +1,4 @@
+use std::assert_matches;
 use xcore::{Assurance, IdentityClass, Layer, Mechanism};
 
 use super::*;
@@ -43,8 +44,9 @@ impl Claiming for Echoing {
             self.asked = true;
             return Ok(Claim::Challenge(b"say it".to_vec()));
         }
-        let said =
-            core::str::from_utf8(response).map_err(|_| AuthenticateError::new("not UTF-8"))?;
+        let Ok(said) = str::from_utf8(response) else {
+            return Err(AuthenticateError::new("not UTF-8"));
+        };
         let user = self.user.as_deref().unwrap_or(said);
         Ok(Claim::Presented(
             Presented::passed(echo(), user).with_proof("echo.word", "said"),
@@ -106,10 +108,10 @@ fn a_claim_names_the_user_the_opening_carried() {
         .exchange("ECHO", &opening)
         .expect("ECHO should be offered");
     exchange.step(b"");
-    assert!(matches!(
+    assert_matches!(
         exchange.step(b"invoices"),
         Answer::Admitted { user, .. } if user == "orders"
-    ));
+    );
 }
 
 #[test]

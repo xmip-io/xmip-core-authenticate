@@ -137,6 +137,7 @@ impl SecretStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn a_secret_is_found_by_its_hash_and_the_secret_itself_is_not_kept() {
@@ -162,7 +163,7 @@ mod tests {
             store.holding(&sha256(b"opaque")).map(Secret::name),
             Some("party-y")
         );
-        assert!(store.holding(&sha256(b"opaque ")).is_none());
+        assert_matches!(store.holding(&sha256(b"opaque ")), None);
     }
 
     #[test]

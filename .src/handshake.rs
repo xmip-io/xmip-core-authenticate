@@ -59,6 +59,7 @@ impl Authenticator for Handshake {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     fn presented(handshake: Option<&str>) -> Presented {
         let claim = Presented::passed(mechanism::mutual_tls(), "CN=party-x.example");
@@ -89,6 +90,6 @@ mod tests {
 
         let nameless = Presented::passed(mechanism::mutual_tls(), " ")
             .with_proof(MUTUAL_TLS_HANDSHAKE, VERIFIED);
-        assert!(Handshake.verify(&nameless).is_err());
+        assert_matches!(Handshake.verify(&nameless), Err(_));
     }
 }

@@ -1,3 +1,4 @@
+use std::assert_matches;
 use xcore::{Assurance, IdentityClass, Layer, SecretName};
 
 use super::*;
@@ -155,14 +156,14 @@ fn a_one_shot_says_its_secret_once_and_is_never_printed() {
     let mut once = Key
         .present(identity, KEY, &protected)
         .expect("the identity should be presented");
-    assert!(matches!(
+    assert_matches!(
         once.step(&[]).expect("the first step should be said"),
         Step::Send(_)
-    ));
-    assert!(matches!(
+    );
+    assert_matches!(
         once.step(&[]).expect("a one-shot should then be done"),
         Step::Done
-    ));
+    );
 
     let refused = Key
         .present(identity, Form::new(Frame::Login, ""), &protected)
@@ -210,12 +211,12 @@ fn a_multi_step_answers_each_challenge_and_checks_the_far_sides_last_word() {
         panic!("the challenge is answered");
     };
     assert_eq!(answer.bytes(), format!("nonce-{value}").as_bytes());
-    assert!(matches!(
+    assert_matches!(
         exchange
             .step(b"proven")
             .expect("the far side's last word should be checked"),
         Step::Done
-    ));
+    );
 
     let mut doubted = Answer
         .present(identity, form, &channel)
@@ -224,8 +225,9 @@ fn a_multi_step_answers_each_challenge_and_checks_the_far_sides_last_word() {
     doubted
         .step(b"n")
         .expect("the challenge should be answered");
-    assert!(
-        doubted.step(b"forged").is_err(),
+    assert_matches!(
+        doubted.step(b"forged"),
+        Err(_),
         "a far side that proves nothing"
     );
 }

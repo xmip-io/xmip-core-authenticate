@@ -74,15 +74,18 @@ impl Revocation {
     pub(super) fn options<'a>(
         lists: &'a [&'a CertRevocationList<'a>],
     ) -> Result<RevocationOptions<'a>, AuthenticateError> {
-        RevocationOptionsBuilder::new(lists)
-            .map(|builder| {
-                builder
-                    .with_depth(RevocationCheckDepth::Chain)
-                    .with_status_policy(UnknownStatusPolicy::Deny)
-                    .with_expiration_policy(ExpirationPolicy::Enforce)
-                    .build()
-            })
-            .map_err(|_| AuthenticateError::new("revocation was asked for and no list is held"))
+        // webpki's `CrlsRequired` says only that no list was given, as the
+        // words do.
+        let Ok(builder) = RevocationOptionsBuilder::new(lists) else {
+            return Err(AuthenticateError::new(
+                "revocation was asked for and no list is held",
+            ));
+        };
+        Ok(builder
+            .with_depth(RevocationCheckDepth::Chain)
+            .with_status_policy(UnknownStatusPolicy::Deny)
+            .with_expiration_policy(ExpirationPolicy::Enforce)
+            .build())
     }
 }
 

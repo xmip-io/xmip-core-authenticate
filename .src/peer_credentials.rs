@@ -66,6 +66,7 @@ impl Authenticator for PeerCredentials {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     fn read(account: &str) -> Presented {
         Presented::detected(mechanism::peer_credentials(), account)
@@ -88,7 +89,7 @@ mod tests {
             .expect_err("a passed account should be refused");
         assert!(refused.message.contains("passed"), "{}", refused.message);
 
-        assert!(PeerCredentials.verify(&read(" ")).is_err());
+        assert_matches!(PeerCredentials.verify(&read(" ")), Err(_));
 
         let unsaid = Presented::detected(mechanism::peer_credentials(), "jane");
         let refused = PeerCredentials
@@ -98,6 +99,6 @@ mod tests {
 
         let other = Presented::detected(mechanism::peer_credentials(), "jane")
             .with_proof(PEER_CREDENTIALS_SYSTEM, "trusted");
-        assert!(PeerCredentials.verify(&other).is_err());
+        assert_matches!(PeerCredentials.verify(&other), Err(_));
     }
 }

@@ -146,6 +146,7 @@ pub fn within(what: &str, clock: &Clock, window: Window) -> Result<(), Authentic
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     const NOW: i64 = 1_800_000_000;
 
@@ -155,8 +156,8 @@ mod tests {
 
     #[test]
     fn an_expectation_needs_both_an_issuer_and_an_audience() {
-        assert!(Expected::new("", "xmip").is_err());
-        assert!(Expected::new("https://issuer.example", " ").is_err());
+        assert_matches!(Expected::new("", "xmip"), Err(_));
+        assert_matches!(Expected::new("https://issuer.example", " "), Err(_));
         let expected = Expected::new("https://issuer.example", "xmip")
             .expect("an issuer and an audience should make an expectation");
         assert_eq!(

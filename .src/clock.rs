@@ -170,6 +170,7 @@ impl fmt::Display for Outside {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     const NOW: i64 = 1_800_000_000;
 
@@ -202,9 +203,15 @@ mod tests {
     fn the_leeway_widens_both_ends_and_no_further() {
         let clock = clock(60);
         assert_eq!(clock.admits(Window::until(Some(NOW - 59))), Ok(()));
-        assert!(clock.admits(Window::until(Some(NOW - 60))).is_err());
+        assert_matches!(
+            clock.admits(Window::until(Some(NOW - 60))),
+            Err(Outside::Late { .. })
+        );
         assert_eq!(clock.admits(Window::between(Some(NOW + 60), None)), Ok(()));
-        assert!(clock.admits(Window::between(Some(NOW + 61), None)).is_err());
+        assert_matches!(
+            clock.admits(Window::between(Some(NOW + 61), None)),
+            Err(Outside::Early { .. })
+        );
     }
 
     #[test]

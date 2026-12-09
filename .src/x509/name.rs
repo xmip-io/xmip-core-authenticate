@@ -95,13 +95,14 @@ fn utf8_within(value: &[u8]) -> Option<&str> {
     let (inner, _) = asn1::expect(value, 0xA0).ok()?;
     let (text, _) = asn1::expect(inner, 0x0C).ok()?;
 
-    core::str::from_utf8(text).ok()
+    str::from_utf8(text).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::mint::Authority;
     use super::*;
+    use std::assert_matches;
 
     const NOW: i64 = 1_800_000_000;
 
@@ -129,10 +130,9 @@ mod tests {
         let plain = root.issue("party-x.example", NOW - 10, NOW + 10);
         let chain =
             super::super::Chain::from_pem(&plain.pem).expect("the minted chain should read");
-        assert!(
-            user_principal_of(chain.leaf())
-                .expect("the leaf should read as X.509")
-                .is_none()
+        assert_matches!(
+            user_principal_of(chain.leaf()).expect("the leaf should read as X.509"),
+            None
         );
     }
 

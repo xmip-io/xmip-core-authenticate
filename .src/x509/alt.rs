@@ -22,6 +22,7 @@ use std::borrow::Cow;
 use super::der;
 use super::{Chain, Path};
 use crate::AuthenticateError;
+use aws_lc_rs::error::Unspecified;
 use aws_lc_rs::signature::{self, UnparsedPublicKey, VerificationAlgorithm};
 use rustls_pki_types::{CertificateDer, alg_id};
 use tls::certificate::Certificate;
@@ -122,10 +123,12 @@ pub fn verify_alt(path: &Path, hybrid: Hybrid) -> Result<(), AuthenticateError> 
         .iter()
         .map(|certificate| carried(certificate))
         .collect::<Result<Vec<_>, _>>()?;
+    // Each certificate's issuer is the next one up; the anchor issued itself.
+    let issuers = carried.iter().skip(1).chain(carried.last());
 
-    for (index, certificate) in certificates.iter().enumerate() {
-        let issuer = &carried[(index + 1).min(certificates.len() - 1)];
-        let own = &carried[index];
+    for (index, ((certificate, own), issuer)) in
+        certificates.iter().zip(&carried).zip(issuers).enumerate()
+    {
         let position = position(index, certificates.len());
 
         match (&own.signature, &issuer.public_key) {
@@ -142,9 +145,10 @@ pub fn verify_alt(path: &Path, hybrid: Hybrid) -> Result<(), AuthenticateError> 
             }
             (Some((algorithm, value)), Some(public_key)) => {
                 let signed = der::pre_tbs(certificate.as_ref())?;
+                // aws-lc-rs says only that it failed, which the words say.
                 UnparsedPublicKey::new(algorithm.verifier(), public_key)
                     .verify(&signed, value)
-                    .map_err(|_| {
+                    .map_err(|Unspecified| {
                         AuthenticateError::new(format!(
                             "{position}'s {} alternative signature does not verify",
                             algorithm.name()
@@ -161,10 +165,11 @@ pub fn verify_alt(path: &Path, hybrid: Hybrid) -> Result<(), AuthenticateError> 
 fn carried(certificate: &CertificateDer<'_>) -> Result<Alternative, AuthenticateError> {
     let parsed = Certificate::read(certificate.as_ref())
         .map_err(|failure| AuthenticateError::new(format!("not X.509: {failure}")))?;
+    // The reader names the extension by its number; the words here, by name.
     let extension = |name: &str, id| {
-        parsed.unique_extension(id).map_err(|_| {
-            AuthenticateError::new(format!("{name} appears more than once in the certificate"))
-        })
+        parsed
+            .unique_extension(id)
+            .map_err(|repeated| AuthenticateError::new(format!("{name}: {}", repeated.message)))
     };
     let public_key =
         extension("subjectAltPublicKeyInfo", SUBJECT_ALT_PUBLIC_KEY_INFO)?.map(<[u8]>::to_vec);
@@ -208,7 +213,7 @@ fn carried(certificate: &CertificateDer<'_>) -> Result<Alternative, Authenticate
 fn position(index: usize, length: usize) -> Cow<'static, str> {
     if index == 0 {
         Cow::Borrowed("the leaf")
-    } else if index + 1 == length {
+    } else if length.checked_sub(1) == Some(index) {
         Cow::Borrowed("the anchor")
     } else {
         Cow::Owned(format!("intermediate {index}"))

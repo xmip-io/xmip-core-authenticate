@@ -61,14 +61,17 @@ impl Replay {
         if seen.len() >= self.capacity {
             seen.retain(|_, kept| *kept >= now);
         }
-        if seen.len() >= self.capacity {
+        let held = seen.len();
+        if held < self.capacity {
+            seen.insert(key.to_string(), until);
+        }
+        drop(seen);
+        if held >= self.capacity {
             return Err(AuthenticateError::new(format!(
-                "the replay cache holds {} credentials that have not expired, and forgetting \
-                 one would let it be replayed",
-                seen.len()
+                "the replay cache holds {held} keys that have not expired, and forgetting one \
+                 would let it be replayed"
             )));
         }
-        seen.insert(key.to_string(), until);
         Ok(())
     }
 }

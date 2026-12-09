@@ -1,4 +1,13 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "reads a Party's certificates and proofs: a length or offset that does not fit \
+                  is refused, never a panic; the tests index what they wrote themselves"
+    )
+)]
 
 //! Verifying a presented credential, and resolving it to a Party.
 //!
@@ -40,6 +49,7 @@ pub mod present;
 pub mod replay;
 pub mod secret;
 pub mod store;
+pub mod zeroed;
 
 /// X.509 chains, for the two technologies that verify one (ADR-0033). Off
 /// unless a technology turns the `x509` feature on.
@@ -96,6 +106,11 @@ impl Acceptance {
     /// of identities and mechanisms both). Left empty, any identity the
     /// mechanisms verify is accepted, resolved to a Party or not.
     #[must_use]
+    #[expect(
+        clippy::wrong_self_convention,
+        reason = "a builder step read as accepting from this Party; the runtime's gate and the \
+                  System Test call it by this name, and a new one is theirs to take with it"
+    )]
     pub fn from_party(mut self, party_id: PartyId) -> Self {
         self.parties.push(party_id);
         self
@@ -213,6 +228,14 @@ impl From<asn1::Asn1Error> for AuthenticateError {
 impl From<jose::JoseError> for AuthenticateError {
     fn from(error: jose::JoseError) -> Self {
         Self::new(error.message)
+    }
+}
+
+/// A technology's settings refused as they are read, in the words the
+/// settings gave.
+impl From<xcore::settings::Refused> for AuthenticateError {
+    fn from(refused: xcore::settings::Refused) -> Self {
+        Self::new(refused.to_string())
     }
 }
 
@@ -366,6 +389,7 @@ pub fn authenticate(
 mod tests {
     use super::*;
     use crate::mechanism;
+    use std::assert_matches;
     use xcore::mechanism::stand_in;
 
     struct Always(Mechanism, Verified);
@@ -674,10 +698,10 @@ mod tests {
             .expect("the gate should authenticate the arrival");
         assert_eq!(claimed.party_id, None);
         let named = accepting().from_party(PartyId::new(5));
-        assert!(matches!(
+        assert_matches!(
             gate(Verified::Claimed, &named),
             Err(Refusal::NoParty { .. })
-        ));
+        );
         for verdict in [Verified::Vouched, Verified::Proven] {
             let resolved = gate(verdict, &named).expect("the gate should authenticate the arrival");
             assert_eq!(resolved.party_id, Some(PartyId::new(5)), "{verdict:?}");

@@ -50,7 +50,8 @@ use webpki::{EndEntityCert, ExtendedKeyUsageValidator, KeyPurposeIdIter, KeyUsag
 /// came with it, and never the anchor.
 #[derive(Clone, Debug)]
 pub struct Chain {
-    certificates: Vec<CertificateDer<'static>>,
+    leaf: CertificateDer<'static>,
+    intermediates: Vec<CertificateDer<'static>>,
 }
 
 impl Chain {
@@ -60,15 +61,16 @@ impl Chain {
     ///
     /// The text holds no certificate, or a block in it is not one.
     pub fn from_pem(pem: &str) -> Result<Self, AuthenticateError> {
-        let certificates = read_pem("CERTIFICATE", pem)?;
-
-        if certificates.is_empty() {
+        let mut certificates = read_pem("CERTIFICATE", pem)?.into_iter();
+        let Some(leaf) = certificates.next() else {
             return Err(AuthenticateError::new(
                 "the chain holds no certificate: no CERTIFICATE block in the PEM",
             ));
-        }
-
-        Ok(Self { certificates })
+        };
+        Ok(Self {
+            leaf,
+            intermediates: certificates.collect(),
+        })
     }
 
     /// The chain a handshake handed over as DER, leaf first: what a
@@ -79,11 +81,12 @@ impl Chain {
     ///
     /// No certificate at all.
     pub fn from_der(certificates: &[&[u8]]) -> Result<Self, AuthenticateError> {
-        if certificates.is_empty() {
+        let Some((leaf, intermediates)) = certificates.split_first() else {
             return Err(AuthenticateError::new("the chain holds no certificate"));
-        }
+        };
         Ok(Self {
-            certificates: certificates
+            leaf: CertificateDer::from(leaf.to_vec()),
+            intermediates: intermediates
                 .iter()
                 .map(|der| CertificateDer::from(der.to_vec()))
                 .collect(),
@@ -92,14 +95,14 @@ impl Chain {
 
     /// The certificate the peer is: the first one.
     #[must_use]
-    pub fn leaf(&self) -> &CertificateDer<'static> {
-        &self.certificates[0]
+    pub const fn leaf(&self) -> &CertificateDer<'static> {
+        &self.leaf
     }
 
     /// The certificates between the leaf and an anchor, in the order sent.
     #[must_use]
     pub fn intermediates(&self) -> &[CertificateDer<'static>] {
-        &self.certificates[1..]
+        &self.intermediates
     }
 
     /// The leaf's SHA-256 fingerprint, `SHA256:` then lowercase hex, the way
@@ -157,10 +160,11 @@ impl Path {
         &self.certificates
     }
 
-    /// The anchor the path reached.
+    /// The anchor the path reached: the last certificate, which [`verify`]
+    /// puts on every path it proves.
     #[must_use]
-    pub fn anchor(&self) -> &CertificateDer<'static> {
-        &self.certificates[self.certificates.len() - 1]
+    pub fn anchor(&self) -> Option<&CertificateDer<'static>> {
+        self.certificates.last()
     }
 }
 
@@ -298,6 +302,7 @@ fn read_pem<T: From<Vec<u8>>>(label: &str, pem: &str) -> Result<Vec<T>, Authenti
 mod tests {
     use super::mint::Authority;
     use super::*;
+    use std::assert_matches;
 
     const NOW: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;
@@ -314,12 +319,10 @@ mod tests {
             .expect("a chain to a held anchor should verify");
         assert_eq!(chain.intermediates().len(), 1);
         assert_eq!(path.certificates().len(), 3, "leaf, intermediate, anchor");
+        let root_der = Chain::from_pem(&root.pem()).expect("the root should read as a chain");
         assert_eq!(
-            path.anchor().as_ref(),
-            Chain::from_pem(&root.pem())
-                .expect("the root should read as a chain")
-                .leaf()
-                .as_ref()
+            path.anchor().map(AsRef::<[u8]>::as_ref),
+            Some(AsRef::<[u8]>::as_ref(root_der.leaf()))
         );
         assert!(chain.fingerprint().starts_with("SHA256:"));
         assert_eq!(chain.fingerprint().len(), 7 + 64);
@@ -331,8 +334,11 @@ mod tests {
             .map(AsRef::as_ref)
             .collect();
         let handed = Chain::from_der(&der).expect("the minted chain should read");
-        assert!(verify(&handed, &anchors, Usage::ClientAuth, None, NOW).is_ok());
-        assert!(Chain::from_der(&[]).is_err());
+        assert_matches!(
+            verify(&handed, &anchors, Usage::ClientAuth, None, NOW),
+            Ok(_)
+        );
+        assert_matches!(Chain::from_der(&[]), Err(_));
     }
 
     #[test]

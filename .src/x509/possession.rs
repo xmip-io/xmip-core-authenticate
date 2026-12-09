@@ -80,7 +80,7 @@ fn proof(presented: &Presented, name: &str) -> Result<Vec<u8>, AuthenticateError
         ))
     })?;
     codec::base64::decode(encoded.trim())
-        .map_err(|_| AuthenticateError::new(format!("the {name} proof is not base64")))
+        .map_err(|cause| AuthenticateError::new(format!("the {name} proof is not base64: {cause}")))
 }
 
 /// The one `messageDigest` signed attributes carry.
@@ -124,6 +124,7 @@ mod tests {
     use super::*;
     use crate::mechanism;
     use identify::evidence::CERTIFICATE_CHAIN;
+    use std::assert_matches;
 
     const NOW: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;
@@ -198,10 +199,11 @@ mod tests {
             message_digest(&one).expect("one messageDigest should be read"),
             b"abc"
         );
-        assert!(message_digest(&two).is_err(), "two");
-        assert!(message_digest(&none).is_err(), "none");
-        assert!(
-            message_digest(&[one.clone(), one].concat()).is_err(),
+        assert_matches!(message_digest(&two), Err(_), "two");
+        assert_matches!(message_digest(&none), Err(_), "none");
+        assert_matches!(
+            message_digest(&[one.clone(), one].concat()),
+            Err(_),
             "trailing"
         );
     }

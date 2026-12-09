@@ -43,6 +43,7 @@ mod tests {
     use super::*;
     use crate::x509::mint::Authority;
     use crate::x509::{Anchors, Chain, Usage, verify};
+    use std::assert_matches;
 
     #[test]
     fn a_path_holds_until_its_first_certificate_ends_an_intermediate_included() {
@@ -73,6 +74,6 @@ mod tests {
             not_after_of(chain.leaf()).expect("the minted certificates should read as X.509"),
             1_800_000_000
         );
-        assert!(not_after_of(&[1u8, 2, 3]).is_err());
+        assert_matches!(not_after_of(&[1u8, 2, 3]), Err(_));
     }
 }
