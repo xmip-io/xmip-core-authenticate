@@ -65,3 +65,4 @@ xmip-core-authenticate = { path = ".", features = ["mint", "x509-alt"] }
 xcore = { workspace = true, features = ["test-support"] }
 
 [lints]
+workspace = true
