@@ -8,7 +8,7 @@
 //! the holder ever made — over an earlier AS2 message, a signed MDN it sent
 //! the node — would be replayed beside the public chain and count.
 //!
-//! So the signature covers a CMS SignerInfo's signed attributes as S/MIME
+//! So the signature covers a CMS `SignerInfo`'s signed attributes as S/MIME
 //! signs them (RFC 5652 section 5.4), and those carry the `messageDigest` of
 //! the content (section 11.2). The transport measures the digest of the
 //! content it received, and the two must be one. The proofs carry the
@@ -80,11 +80,11 @@ fn proof(presented: &Presented, name: &str) -> Result<Vec<u8>, AuthenticateError
         ))
     })?;
     codec::base64::decode(encoded.trim())
-        .map_err(|_| AuthenticateError::new(format!("the {name} proof is not base64")))
+        .map_err(|cause| AuthenticateError::new(format!("the {name} proof is not base64: {cause}")))
 }
 
 /// The one `messageDigest` signed attributes carry.
-fn message_digest(signed: &[u8]) -> Result<Vec<u8>, AuthenticateError> {
+fn message_digest(signed: &[u8]) -> Result<&[u8], AuthenticateError> {
     let (attributes, after) = expect(signed, SET)?;
     if !after.is_empty() {
         return Err(AuthenticateError::new(
@@ -109,7 +109,7 @@ fn message_digest(signed: &[u8]) -> Result<Vec<u8>, AuthenticateError> {
             ));
         }
         let (digest, more) = expect(values, OCTET_STRING)?;
-        if !more.is_empty() || found.replace(digest.to_vec()).is_some() {
+        if !more.is_empty() || found.replace(digest).is_some() {
             return Err(AuthenticateError::new(
                 "the signed attributes carry more than one messageDigest",
             ));
@@ -124,6 +124,7 @@ mod tests {
     use super::*;
     use crate::mechanism;
     use identify::evidence::CERTIFICATE_CHAIN;
+    use std::assert_matches;
 
     const NOW: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;
@@ -133,7 +134,7 @@ mod tests {
         let root = Authority::root("Party Root");
         let issued = root.issue("party-x.example", NOW - DAY, NOW + DAY);
         let other = root.issue("party-y.example", NOW - DAY, NOW + DAY);
-        let chain = Chain::from_pem(&issued.pem).expect("a chain");
+        let chain = Chain::from_pem(&issued.pem).expect("the minted chain should read");
         let arrived = b"ISA*00*          *00*          *ZZ*PARTYX".as_slice();
         let earlier = b"ISA*00*          *00*          *ZZ*EARLIER".as_slice();
         let claim = |signature: &[u8], signed: &[u8], content: &[u8]| {
@@ -152,13 +153,13 @@ mod tests {
             &chain,
             &claim(&issued.sign(&attributes), &attributes, arrived),
         )
-        .expect("its own key, over this arrival");
+        .expect("its own key, over this arrival, should be possession");
 
         let forwarded = possessed(
             &chain,
             &claim(&other.sign(&attributes), &attributes, arrived),
         )
-        .expect_err("another key signed it");
+        .expect_err("a signature by another key should be refused");
         assert!(
             forwarded.message.contains("not the certificate's key's"),
             "{forwarded}"
@@ -169,11 +170,12 @@ mod tests {
         // still not over this arrival.
         let before = signed_attributes(earlier);
         let replayed = possessed(&chain, &claim(&issued.sign(&before), &before, arrived))
-            .expect_err("replayed");
+            .expect_err("a signature over an earlier arrival should be refused");
         assert!(replayed.message.contains("another arrival"), "{replayed}");
 
         let bare = Presented::passed(mechanism::certificate(), "CN=party-x.example");
-        let failure = possessed(&chain, &bare).expect_err("no signature");
+        let failure =
+            possessed(&chain, &bare).expect_err("a claim signing nothing should be refused");
         assert!(failure.message.contains(CERTIFICATE_SIGNATURE), "{failure}");
     }
 
@@ -193,11 +195,15 @@ mod tests {
         let two = asn1::tlv(SET, &[digest(b"abc"), digest(b"def")].concat());
         let none = asn1::tlv(SET, &[]);
 
-        assert_eq!(message_digest(&one).expect("one"), b"abc");
-        assert!(message_digest(&two).is_err(), "two");
-        assert!(message_digest(&none).is_err(), "none");
-        assert!(
-            message_digest(&[one.clone(), one].concat()).is_err(),
+        assert_eq!(
+            message_digest(&one).expect("one messageDigest should be read"),
+            b"abc"
+        );
+        assert_matches!(message_digest(&two), Err(_), "two");
+        assert_matches!(message_digest(&none), Err(_), "none");
+        assert_matches!(
+            message_digest(&[one.clone(), one].concat()),
+            Err(_),
             "trailing"
         );
     }

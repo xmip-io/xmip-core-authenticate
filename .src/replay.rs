@@ -61,14 +61,17 @@ impl Replay {
         if seen.len() >= self.capacity {
             seen.retain(|_, kept| *kept >= now);
         }
-        if seen.len() >= self.capacity {
+        let held = seen.len();
+        if held < self.capacity {
+            seen.insert(key.to_string(), until);
+        }
+        drop(seen);
+        if held >= self.capacity {
             return Err(AuthenticateError::new(format!(
-                "the replay cache holds {} credentials that have not expired, and forgetting \
-                 one would let it be replayed",
-                seen.len()
+                "the replay cache holds {held} keys that have not expired, and forgetting one \
+                 would let it be replayed"
             )));
         }
-        seen.insert(key.to_string(), until);
         Ok(())
     }
 }
@@ -81,20 +84,34 @@ mod tests {
     fn a_key_spends_once_until_it_is_forgotten() {
         let cache = Replay::default();
 
-        cache.spend("_a1", 100, 10).expect("the first time");
-        let replay = cache.spend("_a1", 100, 50).expect_err("a replay");
+        cache
+            .spend("_a1", 100, 10)
+            .expect("a key should spend the first time");
+        let replay = cache
+            .spend("_a1", 100, 50)
+            .expect_err("a key remembered should be refused as a replay");
         assert!(replay.message.contains("replay"), "{replay}");
-        cache.spend("_a1", 200, 101).expect("forgotten after 100");
+        cache
+            .spend("_a1", 200, 101)
+            .expect("a key should be forgotten after 100");
     }
 
     #[test]
     fn a_full_cache_forgets_what_expired_and_refuses_rather_than_forget_the_rest() {
         let cache = Replay::holding(2);
-        cache.spend("old", 10, 0).expect("spent");
-        cache.spend("live", 100, 0).expect("spent");
+        cache
+            .spend("old", 10, 0)
+            .expect("a key should spend in a cache with room");
+        cache
+            .spend("live", 100, 0)
+            .expect("a key should spend in a cache with room");
 
-        cache.spend("new", 100, 50).expect("old has expired");
-        let full = cache.spend("more", 100, 50).expect_err("full");
+        cache
+            .spend("new", 100, 50)
+            .expect("a full cache should forget the key that expired");
+        let full = cache
+            .spend("more", 100, 50)
+            .expect_err("a cache full of live keys should refuse another");
         assert!(full.message.contains("have not expired"), "{full}");
     }
 }

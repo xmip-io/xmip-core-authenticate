@@ -53,6 +53,7 @@ use xcore::{Mechanism, Secret, SecretKind};
 use zeroize::Zeroizing;
 
 use crate::AuthenticateError;
+use crate::zeroed;
 
 /// The identity presented: what its mechanism names — a user, a key's
 /// name, empty where it names nothing — and the secret proving it, read as
@@ -105,6 +106,18 @@ impl Said {
         Self(Zeroizing::new(bytes))
     }
 
+    /// `scheme`, a space and `credentials`, as HTTP's `Authorization`
+    /// carries them: written once into a buffer of their length, so no copy
+    /// of the secret is left behind as `format!` leaves one
+    /// ([`zeroed::credential`]).
+    #[must_use]
+    pub fn credential(scheme: &str, credentials: &str) -> Self {
+        let mut line = zeroed::credential(scheme, credentials);
+        // The buffer moves into what is said, never copied: what `take`
+        // leaves behind is empty.
+        Self::new(core::mem::take(&mut *line).into_bytes())
+    }
+
     /// The bytes, as they go.
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
@@ -117,8 +130,10 @@ impl Said {
     ///
     /// Where they are not UTF-8.
     pub fn text(&self) -> Result<&str, AuthenticateError> {
-        core::str::from_utf8(&self.0)
-            .map_err(|_| AuthenticateError::new("what is presented is not text"))
+        // The failure says where the text broke, never what it holds.
+        str::from_utf8(&self.0).map_err(|failure| {
+            AuthenticateError::new(format!("what is presented is not text: {failure}"))
+        })
     }
 }
 
@@ -181,6 +196,11 @@ pub trait Presenter: Send + Sync {
     /// standard forbids that ([`clear_refused`]), or the identity cannot be
     /// presented — a secret of another kind, a value the mechanism cannot
     /// carry.
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "every presenter implements this signature, transport's and the runtime's \
+                  included; a Channel by value is a change they all take together"
+    )]
     fn present(
         &self,
         identity: Identity<'_>,
@@ -193,6 +213,10 @@ pub trait Presenter: Send + Sync {
     /// # Errors
     ///
     /// As [`Presenter::present`], or where the presentation says nothing.
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "the same signature as present, which every presenter implements"
+    )]
     fn said(
         &self,
         identity: Identity<'_>,
@@ -210,6 +234,7 @@ pub trait Presenter: Send + Sync {
 }
 
 /// A one-shot presentation: what it says once, then nothing.
+#[derive(Debug)]
 pub struct Once(Option<Said>);
 
 impl Once {
@@ -322,11 +347,8 @@ impl Presenters {
 
 impl fmt::Debug for Presenters {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let named: Vec<String> = self
-            .mechanisms()
-            .iter()
-            .map(|mechanism| mechanism.name().to_string())
-            .collect();
+        let mechanisms = self.mechanisms();
+        let named: Vec<&str> = mechanisms.iter().map(Mechanism::name).collect();
         f.debug_tuple("Presenters").field(&named).finish()
     }
 }

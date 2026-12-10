@@ -1,4 +1,13 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "reads a Party's certificates and proofs: a length or offset that does not fit \
+                  is refused, never a panic; the tests index what they wrote themselves"
+    )
+)]
 
 //! Verifying a presented credential, and resolving it to a Party.
 //!
@@ -40,6 +49,7 @@ pub mod present;
 pub mod replay;
 pub mod secret;
 pub mod store;
+pub mod zeroed;
 
 /// X.509 chains, for the two technologies that verify one (ADR-0033). Off
 /// unless a technology turns the `x509` feature on.
@@ -96,6 +106,11 @@ impl Acceptance {
     /// of identities and mechanisms both). Left empty, any identity the
     /// mechanisms verify is accepted, resolved to a Party or not.
     #[must_use]
+    #[expect(
+        clippy::wrong_self_convention,
+        reason = "a builder step read as accepting from this Party; the runtime's gate and the \
+                  System Test call it by this name, and a new one is theirs to take with it"
+    )]
     pub fn from_party(mut self, party_id: PartyId) -> Self {
         self.parties.push(party_id);
         self
@@ -216,6 +231,14 @@ impl From<jose::JoseError> for AuthenticateError {
     }
 }
 
+/// A technology's settings refused as they are read, in the words the
+/// settings gave.
+impl From<xcore::settings::Refused> for AuthenticateError {
+    fn from(refused: xcore::settings::Refused) -> Self {
+        Self::new(refused.to_string())
+    }
+}
+
 /// One mechanism, implemented by one module.
 ///
 /// `xmip-core-authenticate-mutual-tls`, `-kerberos`, `-oauth2` and the rest.
@@ -225,6 +248,11 @@ pub trait Authenticator: Send + Sync {
     /// Verify the claim. Returns what was concluded, not whether it passed —
     /// [`Verified::Claimed`] is a legitimate answer for a mechanism carrying no
     /// cryptography.
+    ///
+    /// # Errors
+    ///
+    /// When the claim cannot be read or checked at all: a proof that is not
+    /// the form it claims, or a service the check needs that did not answer.
     fn verify(&self, presented: &Presented) -> Result<Verified, AuthenticateError>;
 
     /// Verify the claim and say what verifying taught: the client a ticket
@@ -361,6 +389,7 @@ pub fn authenticate(
 mod tests {
     use super::*;
     use crate::mechanism;
+    use std::assert_matches;
     use xcore::mechanism::stand_in;
 
     struct Always(Mechanism, Verified);
@@ -440,7 +469,7 @@ mod tests {
             &registry,
             &Presented::passed(mechanism::kerberos(), "HTTP/xmip.example"),
         )
-        .expect("accepted");
+        .expect("the gate should accept the arrival");
 
         assert_eq!(identity.value, "jane@CORP.EXAMPLE");
         assert_eq!(identity.party_id, Some(PartyId::new(8)));
@@ -458,7 +487,7 @@ mod tests {
             &registry(),
             &presented,
         )
-        .expect("accepted");
+        .expect("the gate should accept the arrival");
 
         let users: Vec<&str> = identity
             .evidence
@@ -487,7 +516,7 @@ mod tests {
             &registry(),
             &Presented::passed(mechanism::mutual_tls(), "CN=party-x.example"),
         )
-        .expect("accepted");
+        .expect("the gate should accept the arrival");
 
         assert_eq!(identity.party_id, Some(PartyId::new(1)));
         assert_eq!(identity.verified, Verified::Proven);
@@ -507,7 +536,7 @@ mod tests {
             &registry(),
             &Presented::passed(mechanism::api_key(), "k-123"),
         )
-        .expect_err("refused");
+        .expect_err("the gate should refuse the arrival");
 
         assert_eq!(
             refusal,
@@ -525,7 +554,7 @@ mod tests {
             &registry(),
             &Presented::passed(mechanism::mutual_tls(), "CN=party-x.example"),
         )
-        .expect_err("refused");
+        .expect_err("the gate should refuse the arrival");
 
         assert_eq!(refusal, Refusal::LocationAcceptsNothing);
     }
@@ -541,7 +570,7 @@ mod tests {
             &registry(),
             &Presented::passed(mechanism::mutual_tls(), "CN=stranger.example"),
         )
-        .expect("accepted");
+        .expect("the gate should accept the arrival");
 
         assert_eq!(identity.verified, Verified::Proven);
         assert_eq!(identity.party_id, None);
@@ -557,7 +586,7 @@ mod tests {
             &registry(),
             &Presented::passed(mechanism::mutual_tls(), "CN=party-x.example"),
         )
-        .expect_err("refused");
+        .expect_err("the gate should refuse the arrival");
 
         assert_eq!(
             refusal,
@@ -581,7 +610,7 @@ mod tests {
             &registry(),
             &Presented::passed(mechanism::mutual_tls(), "CN=stranger.example"),
         )
-        .expect_err("refused");
+        .expect_err("the gate should refuse the arrival");
 
         assert_eq!(
             refusal,
@@ -603,7 +632,7 @@ mod tests {
             &registry(),
             &Presented::passed(mechanism::kerberos(), "svc@CORP.EXAMPLE"),
         )
-        .expect_err("refused");
+        .expect_err("the gate should refuse the arrival");
 
         assert_eq!(
             refusal,
@@ -623,7 +652,7 @@ mod tests {
             &registry(),
             &Presented::inferred(stand_in::anonymous(), ""),
         )
-        .expect("accepted");
+        .expect("the gate should accept the arrival");
 
         assert_eq!(identity.verified, Verified::Proven);
     }
@@ -638,7 +667,7 @@ mod tests {
             &registry(),
             &Presented::detected(stand_in::edi_x12_interchange(), "ISA06=PARTYX"),
         )
-        .expect("accepted");
+        .expect("the gate should accept the arrival");
 
         assert_eq!(identity.verified, Verified::Claimed);
     }
@@ -665,15 +694,16 @@ mod tests {
             )
         };
 
-        let claimed = gate(Verified::Claimed, &accepting()).expect("authenticated");
+        let claimed = gate(Verified::Claimed, &accepting())
+            .expect("the gate should authenticate the arrival");
         assert_eq!(claimed.party_id, None);
         let named = accepting().from_party(PartyId::new(5));
-        assert!(matches!(
+        assert_matches!(
             gate(Verified::Claimed, &named),
             Err(Refusal::NoParty { .. })
-        ));
+        );
         for verdict in [Verified::Vouched, Verified::Proven] {
-            let resolved = gate(verdict, &named).expect("authenticated");
+            let resolved = gate(verdict, &named).expect("the gate should authenticate the arrival");
             assert_eq!(resolved.party_id, Some(PartyId::new(5)), "{verdict:?}");
         }
     }
@@ -688,7 +718,7 @@ mod tests {
                 .with_evidence("issuer", "CN=Example CA")
                 .with_evidence("source", "203.0.113.7"),
         )
-        .expect("accepted");
+        .expect("the gate should accept the arrival");
 
         assert_eq!(identity.evidence.len(), 2);
     }

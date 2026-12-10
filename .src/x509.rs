@@ -50,7 +50,8 @@ use webpki::{EndEntityCert, ExtendedKeyUsageValidator, KeyPurposeIdIter, KeyUsag
 /// came with it, and never the anchor.
 #[derive(Clone, Debug)]
 pub struct Chain {
-    certificates: Vec<CertificateDer<'static>>,
+    leaf: CertificateDer<'static>,
+    intermediates: Vec<CertificateDer<'static>>,
 }
 
 impl Chain {
@@ -60,15 +61,16 @@ impl Chain {
     ///
     /// The text holds no certificate, or a block in it is not one.
     pub fn from_pem(pem: &str) -> Result<Self, AuthenticateError> {
-        let certificates = read_pem("CERTIFICATE", pem)?;
-
-        if certificates.is_empty() {
+        let mut certificates = read_pem("CERTIFICATE", pem)?.into_iter();
+        let Some(leaf) = certificates.next() else {
             return Err(AuthenticateError::new(
                 "the chain holds no certificate: no CERTIFICATE block in the PEM",
             ));
-        }
-
-        Ok(Self { certificates })
+        };
+        Ok(Self {
+            leaf,
+            intermediates: certificates.collect(),
+        })
     }
 
     /// The chain a handshake handed over as DER, leaf first: what a
@@ -79,11 +81,12 @@ impl Chain {
     ///
     /// No certificate at all.
     pub fn from_der(certificates: &[&[u8]]) -> Result<Self, AuthenticateError> {
-        if certificates.is_empty() {
+        let Some((leaf, intermediates)) = certificates.split_first() else {
             return Err(AuthenticateError::new("the chain holds no certificate"));
-        }
+        };
         Ok(Self {
-            certificates: certificates
+            leaf: CertificateDer::from(leaf.to_vec()),
+            intermediates: intermediates
                 .iter()
                 .map(|der| CertificateDer::from(der.to_vec()))
                 .collect(),
@@ -92,14 +95,14 @@ impl Chain {
 
     /// The certificate the peer is: the first one.
     #[must_use]
-    pub fn leaf(&self) -> &CertificateDer<'static> {
-        &self.certificates[0]
+    pub const fn leaf(&self) -> &CertificateDer<'static> {
+        &self.leaf
     }
 
     /// The certificates between the leaf and an anchor, in the order sent.
     #[must_use]
     pub fn intermediates(&self) -> &[CertificateDer<'static>] {
-        &self.certificates[1..]
+        &self.intermediates
     }
 
     /// The leaf's SHA-256 fingerprint, `SHA256:` then lowercase hex, the way
@@ -157,10 +160,11 @@ impl Path {
         &self.certificates
     }
 
-    /// The anchor the path reached.
+    /// The anchor the path reached: the last certificate, which [`verify`]
+    /// puts on every path it proves.
     #[must_use]
-    pub fn anchor(&self) -> &CertificateDer<'static> {
-        &self.certificates[self.certificates.len() - 1]
+    pub fn anchor(&self) -> Option<&CertificateDer<'static>> {
+        self.certificates.last()
     }
 }
 
@@ -298,6 +302,7 @@ fn read_pem<T: From<Vec<u8>>>(label: &str, pem: &str) -> Result<Vec<T>, Authenti
 mod tests {
     use super::mint::Authority;
     use super::*;
+    use std::assert_matches;
 
     const NOW: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;
@@ -307,15 +312,17 @@ mod tests {
         let root = Authority::root("Party Root");
         let issuing = root.intermediate("Party Issuing CA");
         let issued = issuing.issue("party-x.example", NOW - DAY, NOW + DAY);
-        let chain = Chain::from_pem(&issued.pem).expect("a chain");
-        let anchors = Anchors::from_pem(&root.pem()).expect("anchors");
+        let chain = Chain::from_pem(&issued.pem).expect("the minted chain should read");
+        let anchors = Anchors::from_pem(&root.pem()).expect("the root should read as an anchor");
 
-        let path = verify(&chain, &anchors, Usage::ClientAuth, None, NOW).expect("verified");
+        let path = verify(&chain, &anchors, Usage::ClientAuth, None, NOW)
+            .expect("a chain to a held anchor should verify");
         assert_eq!(chain.intermediates().len(), 1);
         assert_eq!(path.certificates().len(), 3, "leaf, intermediate, anchor");
+        let root_der = Chain::from_pem(&root.pem()).expect("the root should read as a chain");
         assert_eq!(
-            path.anchor().as_ref(),
-            Chain::from_pem(&root.pem()).expect("root").leaf().as_ref()
+            path.anchor().map(AsRef::<[u8]>::as_ref),
+            Some(AsRef::<[u8]>::as_ref(root_der.leaf()))
         );
         assert!(chain.fingerprint().starts_with("SHA256:"));
         assert_eq!(chain.fingerprint().len(), 7 + 64);
@@ -326,9 +333,12 @@ mod tests {
             .chain(chain.intermediates())
             .map(AsRef::as_ref)
             .collect();
-        let handed = Chain::from_der(&der).expect("a chain");
-        assert!(verify(&handed, &anchors, Usage::ClientAuth, None, NOW).is_ok());
-        assert!(Chain::from_der(&[]).is_err());
+        let handed = Chain::from_der(&der).expect("the minted chain should read");
+        assert_matches!(
+            verify(&handed, &anchors, Usage::ClientAuth, None, NOW),
+            Ok(_)
+        );
+        assert_matches!(Chain::from_der(&[]), Err(_));
     }
 
     #[test]
@@ -336,10 +346,12 @@ mod tests {
         let root = Authority::root("Party Root");
         let stranger = Authority::root("Somebody Else");
         let issued = root.issue("party-x.example", NOW - DAY, NOW + DAY);
-        let chain = Chain::from_pem(&issued.pem).expect("a chain");
-        let anchors = Anchors::from_pem(&stranger.pem()).expect("anchors");
+        let chain = Chain::from_pem(&issued.pem).expect("the minted chain should read");
+        let anchors =
+            Anchors::from_pem(&stranger.pem()).expect("the root should read as an anchor");
 
-        let failure = verify(&chain, &anchors, Usage::ClientAuth, None, NOW).expect_err("refused");
+        let failure = verify(&chain, &anchors, Usage::ClientAuth, None, NOW)
+            .expect_err("a chain to an anchor not held should be refused");
         assert!(failure.message.contains("no trust anchor"), "{failure}");
     }
 
@@ -347,28 +359,31 @@ mod tests {
     fn an_expired_certificate_is_refused_by_the_clock_it_is_given() {
         let root = Authority::root("Party Root");
         let issued = root.issue("party-x.example", NOW - 2 * DAY, NOW - DAY);
-        let chain = Chain::from_pem(&issued.pem).expect("a chain");
-        let anchors = Anchors::from_pem(&root.pem()).expect("anchors");
+        let chain = Chain::from_pem(&issued.pem).expect("the minted chain should read");
+        let anchors = Anchors::from_pem(&root.pem()).expect("the root should read as an anchor");
 
-        let failure = verify(&chain, &anchors, Usage::ClientAuth, None, NOW).expect_err("refused");
+        let failure = verify(&chain, &anchors, Usage::ClientAuth, None, NOW)
+            .expect_err("an expired certificate should be refused");
         assert!(failure.message.contains("expired"), "{failure}");
-        verify(&chain, &anchors, Usage::ClientAuth, None, NOW - DAY - 1).expect("was valid then");
+        verify(&chain, &anchors, Usage::ClientAuth, None, NOW - DAY - 1)
+            .expect("the certificate should verify while it was valid");
     }
 
     #[test]
     fn no_anchor_held_is_said_before_any_chain_is_read() {
         let root = Authority::root("Party Root");
         let issued = root.issue("party-x.example", NOW - DAY, NOW + DAY);
-        let chain = Chain::from_pem(&issued.pem).expect("a chain");
+        let chain = Chain::from_pem(&issued.pem).expect("the minted chain should read");
 
-        let failure =
-            verify(&chain, &Anchors::default(), Usage::ClientAuth, None, NOW).expect_err("refused");
+        let failure = verify(&chain, &Anchors::default(), Usage::ClientAuth, None, NOW)
+            .expect_err("a node holding no anchor should refuse every chain");
         assert!(failure.message.contains("no trust anchor"), "{failure}");
     }
 
     #[test]
     fn text_with_no_certificate_block_is_not_a_chain() {
-        let failure = Chain::from_pem("MIIB").expect_err("not a chain");
+        let failure = Chain::from_pem("MIIB")
+            .expect_err("text with no certificate block should not be a chain");
         assert!(
             failure.message.contains("no CERTIFICATE block"),
             "{failure}"

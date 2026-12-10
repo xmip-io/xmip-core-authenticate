@@ -107,7 +107,7 @@ impl Channel {
 
     /// Whether TLS protects it.
     #[must_use]
-    pub const fn is_protected(&self) -> bool {
+    pub const fn is_protected(self) -> bool {
         self.protected
     }
 }

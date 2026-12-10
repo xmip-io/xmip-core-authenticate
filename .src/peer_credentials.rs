@@ -66,6 +66,7 @@ impl Authenticator for PeerCredentials {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     fn read(account: &str) -> Presented {
         Presented::detected(mechanism::peer_credentials(), account)
@@ -83,17 +84,21 @@ mod tests {
     fn a_passed_account_no_account_and_no_or_another_word_are_refused() {
         let passed = Presented::passed(mechanism::peer_credentials(), "jane")
             .with_proof(PEER_CREDENTIALS_SYSTEM, VERIFIED);
-        let refused = PeerCredentials.verify(&passed).expect_err("passed");
+        let refused = PeerCredentials
+            .verify(&passed)
+            .expect_err("a passed account should be refused");
         assert!(refused.message.contains("passed"), "{}", refused.message);
 
-        assert!(PeerCredentials.verify(&read(" ")).is_err());
+        assert_matches!(PeerCredentials.verify(&read(" ")), Err(_));
 
         let unsaid = Presented::detected(mechanism::peer_credentials(), "jane");
-        let refused = PeerCredentials.verify(&unsaid).expect_err("no word");
+        let refused = PeerCredentials
+            .verify(&unsaid)
+            .expect_err("an account without the node's word should be refused");
         assert!(refused.message.contains("did not"), "{}", refused.message);
 
         let other = Presented::detected(mechanism::peer_credentials(), "jane")
             .with_proof(PEER_CREDENTIALS_SYSTEM, "trusted");
-        assert!(PeerCredentials.verify(&other).is_err());
+        assert_matches!(PeerCredentials.verify(&other), Err(_));
     }
 }

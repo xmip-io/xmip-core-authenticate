@@ -1,3 +1,4 @@
+use std::assert_matches;
 use xcore::{Assurance, IdentityClass, Layer, SecretName};
 
 use super::*;
@@ -19,8 +20,9 @@ fn drawn() -> String {
 }
 
 fn secret(name: &str, kind: SecretKind, value: &str) -> Secret {
-    let name = SecretName::new(name).expect("a name");
-    Secret::new(name, kind, value.as_bytes().to_vec()).expect("of its kind")
+    let name = SecretName::new(name).expect("the test's name should be a secret's name");
+    Secret::new(name, kind, value.as_bytes().to_vec())
+        .expect("the test's value should be a secret of its kind")
 }
 
 const KEY: Form = Form::new(Frame::Key, "");
@@ -143,25 +145,35 @@ fn a_one_shot_says_its_secret_once_and_is_never_printed() {
     let identity = Identity::new("party-x", &held);
     let protected = Channel::protected();
 
-    let said = Key.said(identity, KEY, &protected).expect("said");
-    assert_eq!(said.text().expect("text"), value);
+    let said = Key
+        .said(identity, KEY, &protected)
+        .expect("the key should be said on a protected channel");
+    assert_eq!(said.text().expect("the key said should be text"), value);
     let printed = format!("{said:?} {identity:?}");
     assert!(!printed.contains(&value), "{printed}");
     assert!(printed.contains("party-x.key"), "{printed}");
 
-    let mut once = Key.present(identity, KEY, &protected).expect("presented");
-    assert!(matches!(once.step(&[]).expect("first"), Step::Send(_)));
-    assert!(matches!(once.step(&[]).expect("then"), Step::Done));
+    let mut once = Key
+        .present(identity, KEY, &protected)
+        .expect("the identity should be presented");
+    assert_matches!(
+        once.step(&[]).expect("the first step should be said"),
+        Step::Send(_)
+    );
+    assert_matches!(
+        once.step(&[]).expect("a one-shot should then be done"),
+        Step::Done
+    );
 
     let refused = Key
         .present(identity, Form::new(Frame::Login, ""), &protected)
         .err()
-        .expect("not its form");
+        .expect("a form the presenter does not have should be refused");
     assert_eq!(refused.message, "test-key is not presented in a login");
 
     let clear = Key
         .said(identity, KEY, &Channel::clear())
-        .expect_err("clear");
+        .expect_err("a clear channel should be refused");
     assert!(clear.message.contains("this one is clear"), "{clear}");
     assert!(!clear.message.contains(&value), "{clear}");
 
@@ -173,7 +185,7 @@ fn a_one_shot_says_its_secret_once_and_is_never_printed() {
     );
     let wrong = Key
         .said(Identity::new("party-x", &certificate), KEY, &protected)
-        .expect_err("not a password");
+        .expect_err("a certificate should not be held as a password");
     assert!(wrong.message.contains("party-x.tls"), "{wrong}");
 }
 
@@ -185,25 +197,37 @@ fn a_multi_step_answers_each_challenge_and_checks_the_far_sides_last_word() {
     let form = Answer.forms()[0];
     let channel = Channel::clear();
 
-    let mut exchange = Answer.present(identity, form, &channel).expect("presented");
-    let Step::Send(first) = exchange.step(&[]).expect("first") else {
+    let mut exchange = Answer
+        .present(identity, form, &channel)
+        .expect("the identity should be presented");
+    let Step::Send(first) = exchange.step(&[]).expect("the first step should be said") else {
         panic!("the user goes first");
     };
     assert_eq!(first.bytes(), b"party-x");
-    let Step::Send(answer) = exchange.step(b"nonce-").expect("answered") else {
+    let Step::Send(answer) = exchange
+        .step(b"nonce-")
+        .expect("the challenge should be answered")
+    else {
         panic!("the challenge is answered");
     };
     assert_eq!(answer.bytes(), format!("nonce-{value}").as_bytes());
-    assert!(matches!(
-        exchange.step(b"proven").expect("checked"),
+    assert_matches!(
+        exchange
+            .step(b"proven")
+            .expect("the far side's last word should be checked"),
         Step::Done
-    ));
+    );
 
-    let mut doubted = Answer.present(identity, form, &channel).expect("presented");
-    doubted.step(&[]).expect("first");
-    doubted.step(b"n").expect("answered");
-    assert!(
-        doubted.step(b"forged").is_err(),
+    let mut doubted = Answer
+        .present(identity, form, &channel)
+        .expect("the identity should be presented");
+    doubted.step(&[]).expect("the first step should be said");
+    doubted
+        .step(b"n")
+        .expect("the challenge should be answered");
+    assert_matches!(
+        doubted.step(b"forged"),
+        Err(_),
         "a far side that proves nothing"
     );
 }
@@ -227,7 +251,9 @@ fn presenters_are_found_by_the_identity_they_present_and_the_frames_a_protocol_c
             .forms(&declared("test-unlinked"), &[Frame::Key])
             .is_empty()
     );
-    let (one, form) = presenters.framed(&key, Frame::Key).expect("exactly one");
+    let (one, form) = presenters
+        .framed(&key, Frame::Key)
+        .expect("exactly one presenter should present a key");
     assert_eq!((one.mechanism(), form), (key.clone(), KEY));
     let doubled = Presenters::new(vec![Arc::new(Key), Arc::new(Key)]);
     assert!(

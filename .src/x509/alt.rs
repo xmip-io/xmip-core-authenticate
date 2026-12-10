@@ -17,9 +17,12 @@
 //! sets, verified by aws-lc-rs, which is why this module is its own feature:
 //! ring, beneath the classical walk, has no post-quantum signature.
 
+use std::borrow::Cow;
+
 use super::der;
 use super::{Chain, Path};
 use crate::AuthenticateError;
+use aws_lc_rs::error::Unspecified;
 use aws_lc_rs::signature::{self, UnparsedPublicKey, VerificationAlgorithm};
 use rustls_pki_types::{CertificateDer, alg_id};
 use tls::certificate::Certificate;
@@ -120,10 +123,12 @@ pub fn verify_alt(path: &Path, hybrid: Hybrid) -> Result<(), AuthenticateError> 
         .iter()
         .map(|certificate| carried(certificate))
         .collect::<Result<Vec<_>, _>>()?;
+    // Each certificate's issuer is the next one up; the anchor issued itself.
+    let issuers = carried.iter().skip(1).chain(carried.last());
 
-    for (index, certificate) in certificates.iter().enumerate() {
-        let issuer = &carried[(index + 1).min(certificates.len() - 1)];
-        let own = &carried[index];
+    for (index, ((certificate, own), issuer)) in
+        certificates.iter().zip(&carried).zip(issuers).enumerate()
+    {
         let position = position(index, certificates.len());
 
         match (&own.signature, &issuer.public_key) {
@@ -140,9 +145,10 @@ pub fn verify_alt(path: &Path, hybrid: Hybrid) -> Result<(), AuthenticateError> 
             }
             (Some((algorithm, value)), Some(public_key)) => {
                 let signed = der::pre_tbs(certificate.as_ref())?;
+                // aws-lc-rs says only that it failed, which the words say.
                 UnparsedPublicKey::new(algorithm.verifier(), public_key)
                     .verify(&signed, value)
-                    .map_err(|_| {
+                    .map_err(|Unspecified| {
                         AuthenticateError::new(format!(
                             "{position}'s {} alternative signature does not verify",
                             algorithm.name()
@@ -159,10 +165,11 @@ pub fn verify_alt(path: &Path, hybrid: Hybrid) -> Result<(), AuthenticateError> 
 fn carried(certificate: &CertificateDer<'_>) -> Result<Alternative, AuthenticateError> {
     let parsed = Certificate::read(certificate.as_ref())
         .map_err(|failure| AuthenticateError::new(format!("not X.509: {failure}")))?;
+    // The reader names the extension by its number; the words here, by name.
     let extension = |name: &str, id| {
-        parsed.unique_extension(id).map_err(|_| {
-            AuthenticateError::new(format!("{name} appears more than once in the certificate"))
-        })
+        parsed
+            .unique_extension(id)
+            .map_err(|repeated| AuthenticateError::new(format!("{name}: {}", repeated.message)))
     };
     let public_key =
         extension("subjectAltPublicKeyInfo", SUBJECT_ALT_PUBLIC_KEY_INFO)?.map(<[u8]>::to_vec);
@@ -203,13 +210,13 @@ fn carried(certificate: &CertificateDer<'_>) -> Result<Alternative, Authenticate
     })
 }
 
-fn position(index: usize, length: usize) -> String {
+fn position(index: usize, length: usize) -> Cow<'static, str> {
     if index == 0 {
-        "the leaf".to_string()
-    } else if index + 1 == length {
-        "the anchor".to_string()
+        Cow::Borrowed("the leaf")
+    } else if length.checked_sub(1) == Some(index) {
+        Cow::Borrowed("the anchor")
     } else {
-        format!("intermediate {index}")
+        Cow::Owned(format!("intermediate {index}"))
     }
 }
 
@@ -233,10 +240,11 @@ mod tests {
     const DAY: i64 = 86_400;
 
     fn path(root: &Authority, issuer: &Authority) -> (Path, Chain) {
-        let issued = issuer.issue("party-x.example", NOW - DAY, NOW + DAY);
-        let chain = Chain::from_pem(&issued.pem).expect("a chain");
-        let anchors = Anchors::from_pem(&root.pem()).expect("anchors");
-        let path = verify(&chain, &anchors, Usage::ClientAuth, None, NOW).expect("classical");
+        let minted = issuer.issue("party-x.example", NOW - DAY, NOW + DAY);
+        let chain = Chain::from_pem(&minted.pem).expect("the minted chain should read");
+        let anchors = Anchors::from_pem(&root.pem()).expect("the root should read as an anchor");
+        let path = verify(&chain, &anchors, Usage::ClientAuth, None, NOW)
+            .expect("the classical walk should verify");
         (path, chain)
     }
 
@@ -246,11 +254,11 @@ mod tests {
         let issuing = root.hybrid_intermediate("Party Issuing CA");
         let (path, chain) = path(&root, &issuing);
 
-        assert!(is_hybrid(&chain).expect("read"));
+        assert!(is_hybrid(&chain).expect("the leaf should read as X.509"));
         assert_eq!(path.certificates().len(), 3);
-        verify_alt(&path, Hybrid::Ignored).expect("ignored");
-        verify_alt(&path, Hybrid::WherePresent).expect("where present");
-        verify_alt(&path, Hybrid::Required).expect("required");
+        verify_alt(&path, Hybrid::Ignored).expect("a hybrid path should pass, ignored");
+        verify_alt(&path, Hybrid::WherePresent).expect("a hybrid path should verify where present");
+        verify_alt(&path, Hybrid::Required).expect("a hybrid path should verify where required");
     }
 
     #[test]
@@ -258,9 +266,11 @@ mod tests {
         let root = Authority::root("Party Root");
         let (path, chain) = path(&root, &root);
 
-        assert!(!is_hybrid(&chain).expect("read"));
-        verify_alt(&path, Hybrid::WherePresent).expect("nothing to check");
-        let failure = verify_alt(&path, Hybrid::Required).expect_err("required");
+        assert!(!is_hybrid(&chain).expect("the leaf should read as X.509"));
+        verify_alt(&path, Hybrid::WherePresent)
+            .expect("a classical path should pass where present, nothing to check");
+        let failure = verify_alt(&path, Hybrid::Required)
+            .expect_err("a classical path should be refused where required");
         assert!(failure.message.contains("the leaf carries no"), "{failure}");
     }
 
@@ -269,11 +279,13 @@ mod tests {
         let root = Authority::hybrid_root("Party Root");
         let stranger = Authority::hybrid_root("Somebody Else");
         let issued = root.issue_alt_signed_by(&stranger, "party-x.example", NOW - DAY, NOW + DAY);
-        let chain = Chain::from_pem(&issued.pem).expect("a chain");
-        let anchors = Anchors::from_pem(&root.pem()).expect("anchors");
-        let path = verify(&chain, &anchors, Usage::ClientAuth, None, NOW).expect("classical");
+        let chain = Chain::from_pem(&issued.pem).expect("the minted chain should read");
+        let anchors = Anchors::from_pem(&root.pem()).expect("the root should read as an anchor");
+        let path = verify(&chain, &anchors, Usage::ClientAuth, None, NOW)
+            .expect("the classical walk should verify");
 
-        let failure = verify_alt(&path, Hybrid::WherePresent).expect_err("forged");
+        let failure = verify_alt(&path, Hybrid::WherePresent)
+            .expect_err("an alternative signature by another key should be refused");
         assert!(failure.message.contains("ML-DSA-65"), "{failure}");
         assert!(failure.message.contains("does not verify"), "{failure}");
     }

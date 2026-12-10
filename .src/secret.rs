@@ -70,14 +70,19 @@ impl SecretStore {
     /// Hold `secret` under `name`, hashed. The secret is not kept. A second
     /// secret under the same name stands beside the first, which is how one
     /// is rotated without a gap.
-    pub fn insert(&mut self, name: &str, secret: &str, expiry: Option<i64>) {
+    pub fn insert(&mut self, name: impl Into<String>, secret: &str, expiry: Option<i64>) {
         self.insert_hash(name, sha256(secret.as_bytes()), expiry);
     }
 
     /// Hold a secret hashed elsewhere, as configuration carries it.
-    pub fn insert_hash(&mut self, name: &str, hash: [u8; KEY_LENGTH], expiry: Option<i64>) {
+    pub fn insert_hash(
+        &mut self,
+        name: impl Into<String>,
+        hash: [u8; KEY_LENGTH],
+        expiry: Option<i64>,
+    ) {
         self.secrets.push(Secret {
-            name: name.to_string(),
+            name: name.into(),
             hash,
             expiry,
         });
@@ -132,13 +137,16 @@ impl SecretStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn a_secret_is_found_by_its_hash_and_the_secret_itself_is_not_kept() {
         let mut store = SecretStore::new();
         assert!(store.is_empty());
         store.insert("party-x", "mF_9.B5f-4.1JqM", Some(42));
-        let held = store.holding(&sha256(b"mF_9.B5f-4.1JqM")).expect("held");
+        let held = store
+            .holding(&sha256(b"mF_9.B5f-4.1JqM"))
+            .expect("the secret inserted should be held");
         assert_eq!(held.name(), "party-x");
         assert_eq!(held.expiry(), Some(42));
         assert_eq!(held.window(), Window::until(Some(42)));
@@ -155,7 +163,7 @@ mod tests {
             store.holding(&sha256(b"opaque")).map(Secret::name),
             Some("party-y")
         );
-        assert!(store.holding(&sha256(b"opaque ")).is_none());
+        assert_matches!(store.holding(&sha256(b"opaque ")), None);
     }
 
     #[test]

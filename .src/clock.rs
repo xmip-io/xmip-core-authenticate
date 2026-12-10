@@ -16,6 +16,7 @@
 //! window at both ends: how far another clock may be off from this one.
 
 use std::fmt;
+use std::time::Duration;
 
 use xcore::{Clock as _, SystemClock};
 
@@ -89,12 +90,13 @@ impl Clock {
     }
 }
 
+/// The time it reads in place of where it reads it from.
 impl fmt::Debug for Clock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Clock")
             .field("now", &self.now())
             .field("leeway", &self.leeway)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -103,6 +105,14 @@ impl fmt::Debug for Clock {
 #[must_use]
 pub fn now() -> i64 {
     SystemClock.unix_seconds()
+}
+
+/// `duration` in the whole seconds a window counts: a leeway or a clock
+/// skew a Receive Location gives. One longer than an `i64` of seconds
+/// forgives everything, as the longest one there is.
+#[must_use]
+pub fn seconds(duration: Duration) -> i64 {
+    i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
 }
 
 /// When a credential is valid: from `not_before`, until `not_on_or_after`.
@@ -160,6 +170,7 @@ impl fmt::Display for Outside {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     const NOW: i64 = 1_800_000_000;
 
@@ -192,9 +203,15 @@ mod tests {
     fn the_leeway_widens_both_ends_and_no_further() {
         let clock = clock(60);
         assert_eq!(clock.admits(Window::until(Some(NOW - 59))), Ok(()));
-        assert!(clock.admits(Window::until(Some(NOW - 60))).is_err());
+        assert_matches!(
+            clock.admits(Window::until(Some(NOW - 60))),
+            Err(Outside::Late { .. })
+        );
         assert_eq!(clock.admits(Window::between(Some(NOW + 60), None)), Ok(()));
-        assert!(clock.admits(Window::between(Some(NOW + 61), None)).is_err());
+        assert_matches!(
+            clock.admits(Window::between(Some(NOW + 61), None)),
+            Err(Outside::Early { .. })
+        );
     }
 
     #[test]
@@ -216,5 +233,11 @@ mod tests {
         assert!(now() > 1_790_000_000);
         let pinned = clock(0).forgiving(30);
         assert_eq!((pinned.now(), pinned.leeway()), (NOW, 30));
+    }
+
+    #[test]
+    fn a_duration_counts_in_whole_seconds_and_the_longest_forgives_everything() {
+        assert_eq!(seconds(Duration::from_millis(90_500)), 90);
+        assert_eq!(seconds(Duration::MAX), i64::MAX);
     }
 }

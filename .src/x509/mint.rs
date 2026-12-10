@@ -5,16 +5,22 @@
 //! verify chains each need a chain to verify, and a chain minted here is one
 //! they all read the same way (ADR-0044). Every key is fresh per authority,
 //! so no test fixture is a secret anyone holds.
+#![expect(
+    clippy::expect_used,
+    reason = "a fixture for tests, behind a feature no build turns on: one that cannot be \
+              minted fails the test that asked for it, which is what a test should hear"
+)]
 
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, CertificateRevocationListParams, DnType,
     ExtendedKeyUsagePurpose, IsCa, Issuer, KeyIdMethod, KeyPair, KeyUsagePurpose, OtherNameValue,
     RevokedCertParams, SanType, SerialNumber,
 };
+use std::fmt;
 use time::OffsetDateTime;
 
 #[cfg(feature = "x509-alt")]
-use aws_lc_rs::signature::{ML_DSA_65_SIGNING, PqdsaKeyPair};
+use aws_lc_rs::signature::PqdsaKeyPair;
 
 /// An authority that issues: a root, or an intermediate beneath one.
 pub struct Authority {
@@ -33,6 +39,17 @@ pub struct Authority {
     alt: Option<PqdsaKeyPair>,
 }
 
+/// An authority by whether it is a root and how many intermediates are
+/// above it: never its keys.
+impl fmt::Debug for Authority {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Authority")
+            .field("root", &self.root)
+            .field("above", &self.above.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// A certificate an authority issued, and the key it was issued for.
 pub struct Issued {
     /// The chain as a transport reports it: the leaf, then the
@@ -43,6 +60,16 @@ pub struct Issued {
     /// The leaf's own key, which only its holder signs with
     /// (`possessing.rs`).
     key: KeyPair,
+}
+
+/// The chain and its serial: never the leaf's key.
+impl fmt::Debug for Issued {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Issued")
+            .field("pem", &self.pem)
+            .field("serial", &self.serial)
+            .finish_non_exhaustive()
+    }
 }
 
 mod possessing;
@@ -56,9 +83,11 @@ impl Authority {
     /// Key generation or signing fails, which a test should hear about.
     #[must_use]
     pub fn root(name: &str) -> Self {
-        let key = KeyPair::generate().expect("a key pair");
+        let key = KeyPair::generate().expect("a key pair should generate");
         let params = authority_params(name);
-        let certificate = params.self_signed(&key).expect("a self-signed root");
+        let certificate = params
+            .self_signed(&key)
+            .expect("the root should sign itself");
 
         Self {
             certificate,
@@ -94,26 +123,32 @@ impl Authority {
     }
 
     fn intermediate_with(&self, params: CertificateParams) -> Self {
-        let key = KeyPair::generate().expect("a key pair");
+        let key = KeyPair::generate().expect("a key pair should generate");
         let certificate = params
             .signed_by(&key, &self.issuer)
-            .expect("a signed intermediate");
-        // A root above is not part of what a peer sends; an intermediate is.
-        let mut above = Vec::new();
-
-        if !self.root {
-            above.push(self.certificate.pem());
-            above.extend(self.above.iter().cloned());
-        }
+            .expect("the authority should sign the intermediate");
 
         Self {
             certificate,
             issuer: Issuer::new(params, key),
             root: false,
-            above,
+            above: self.chain_above(),
             #[cfg(feature = "x509-alt")]
             alt: None,
         }
+    }
+
+    /// What an intermediate this authority signs carries above itself:
+    /// this authority, then the intermediates above it. A root above is not
+    /// part of what a peer sends; an intermediate is.
+    fn chain_above(&self) -> Vec<String> {
+        if self.root {
+            return Vec::new();
+        }
+        let mut above = Vec::with_capacity(self.above.len().saturating_add(1));
+        above.push(self.certificate.pem());
+        above.extend(self.above.iter().cloned());
+        above
     }
 
     /// A leaf for a client, `CN=<common_name>,O=Party X`, with the common
@@ -125,9 +160,9 @@ impl Authority {
     /// Key generation or signing fails.
     #[must_use]
     pub fn issue(&self, common_name: &str, not_before: i64, not_after: i64) -> Issued {
-        let key = KeyPair::generate().expect("a key pair");
+        let key = KeyPair::generate().expect("a key pair should generate");
         let params = leaf_params(common_name, not_before, not_after);
-        let certificate = self.sign_leaf(params.clone(), &key, self.alt_signer());
+        let certificate = self.sign_leaf(&params, &key);
         self.issued(&certificate, &params, key)
     }
 
@@ -146,13 +181,13 @@ impl Authority {
         not_before: i64,
         not_after: i64,
     ) -> Issued {
-        let key = KeyPair::generate().expect("a key pair");
+        let key = KeyPair::generate().expect("a key pair should generate");
         let mut params = leaf_params(common_name, not_before, not_after);
         params.subject_alt_names.push(SanType::OtherName((
             vec![1, 3, 6, 1, 4, 1, 311, 20, 2, 3],
             OtherNameValue::Utf8String(principal.to_string()),
         )));
-        let certificate = self.sign_leaf(params.clone(), &key, self.alt_signer());
+        let certificate = self.sign_leaf(&params, &key);
         self.issued(&certificate, &params, key)
     }
 
@@ -170,7 +205,10 @@ impl Authority {
         for parent in &self.above {
             pem.push_str(parent);
         }
-        let serial = params.serial_number.clone().expect("a serial");
+        let serial = params
+            .serial_number
+            .clone()
+            .expect("a leaf's params should carry a serial");
         Issued { pem, serial, key }
     }
 
@@ -190,14 +228,14 @@ impl Authority {
     pub fn crl(&self, revoked: &[&Issued], now: i64) -> String {
         let params = CertificateRevocationListParams {
             this_update: instant(now),
-            next_update: instant(now + 86_400),
+            next_update: instant(now.saturating_add(86_400)),
             crl_number: fresh_serial(),
             issuing_distribution_point: None,
             revoked_certs: revoked
                 .iter()
                 .map(|issued| RevokedCertParams {
                     serial_number: issued.serial.clone(),
-                    revocation_time: instant(now - 1),
+                    revocation_time: instant(now.saturating_sub(1)),
                     reason_code: None,
                     invalidity_date: None,
                 })
@@ -207,9 +245,9 @@ impl Authority {
 
         params
             .signed_by(&self.issuer)
-            .expect("a signed list")
+            .expect("the authority should sign the list")
             .pem()
-            .expect("PEM")
+            .expect("the list should encode as PEM")
     }
 
     /// An intermediate rides in the chain a leaf sends; a root does not.
@@ -223,124 +261,36 @@ impl Authority {
 }
 
 impl Authority {
-    /// The leaf signed by this authority, classically, and with an
-    /// alternative signature where an alternative signer is given.
-    fn sign_leaf(
-        &self,
-        params: CertificateParams,
-        key: &KeyPair,
-        alt_signer: Option<&Self>,
-    ) -> Certificate {
-        let classical = |params: CertificateParams, key: &KeyPair| {
-            params.signed_by(key, &self.issuer).expect("a signed leaf")
-        };
-
-        match alt_signer {
-            #[cfg(feature = "x509-alt")]
-            Some(signer) => {
-                let alt = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).expect("an ML-DSA key");
-                let by = signer.alt.as_ref().expect("a hybrid signer");
-                hybrid::sign(params, key, &alt, by, &classical)
-            }
-            _ => classical(params, key),
-        }
-    }
-
-    /// This authority, where it is hybrid: what alternative-signs what it
-    /// issues.
-    #[allow(clippy::unnecessary_wraps, clippy::unused_self)]
-    fn alt_signer(&self) -> Option<&Self> {
+    /// The leaf signed by this authority, classically, and alternative-signed
+    /// by it as well where it is hybrid.
+    fn sign_leaf(&self, params: &CertificateParams, key: &KeyPair) -> Certificate {
         cfg_select! {
-            feature = "x509-alt" => self.alt.as_ref().map(|_| self),
-            _ => None,
+            feature = "x509-alt" => {
+                if self.alt.is_some() {
+                    self.sign_leaf_by(params.clone(), key, self)
+                } else {
+                    self.classical(params, key)
+                }
+            }
+            _ => self.classical(params, key),
         }
+    }
+
+    /// The leaf signed by this authority, classically.
+    fn classical(&self, params: &CertificateParams, key: &KeyPair) -> Certificate {
+        params
+            .signed_by(key, &self.issuer)
+            .expect("the authority should sign the leaf")
     }
 }
 
-#[cfg(feature = "x509-alt")]
-impl Authority {
-    /// A hybrid root: self-signed classically and alternative-signed by its
-    /// own ML-DSA-65 key, which it carries in `subjectAltPublicKeyInfo`.
-    ///
-    /// # Panics
-    ///
-    /// Key generation or signing fails.
-    #[must_use]
-    pub fn hybrid_root(name: &str) -> Self {
-        let key = KeyPair::generate().expect("a key pair");
-        let alt = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).expect("an ML-DSA key");
-        let params = authority_params(name);
-        let certificate = hybrid::sign(params.clone(), &key, &alt, &alt, &|params, key| {
-            params.self_signed(key).expect("a self-signed root")
-        });
-
-        Self {
-            certificate,
-            issuer: Issuer::new(params, key),
-            root: true,
-            above: Vec::new(),
-            alt: Some(alt),
-        }
-    }
-
-    /// A hybrid intermediate this hybrid authority signs both ways.
-    ///
-    /// # Panics
-    ///
-    /// This authority is not hybrid, or key generation or signing fails.
-    #[must_use]
-    pub fn hybrid_intermediate(&self, name: &str) -> Self {
-        let key = KeyPair::generate().expect("a key pair");
-        let alt = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).expect("an ML-DSA key");
-        let signer = self.alt.as_ref().expect("a hybrid authority");
-        let params = authority_params(name);
-        let certificate = hybrid::sign(params.clone(), &key, &alt, signer, &|params, key| {
-            params
-                .signed_by(key, &self.issuer)
-                .expect("a signed intermediate")
-        });
-        let mut above = Vec::new();
-
-        if !self.root {
-            above.push(self.certificate.pem());
-            above.extend(self.above.iter().cloned());
-        }
-
-        Self {
-            certificate,
-            issuer: Issuer::new(params, key),
-            root: false,
-            above,
-            alt: Some(alt),
-        }
-    }
-
-    /// A leaf this authority signs classically whose alternative signature
-    /// is another hybrid authority's: a forgery, for a test to refuse.
-    ///
-    /// # Panics
-    ///
-    /// The other authority is not hybrid, or key generation or signing fails.
-    #[must_use]
-    pub fn issue_alt_signed_by(
-        &self,
-        alt_signer: &Self,
-        common_name: &str,
-        not_before: i64,
-        not_after: i64,
-    ) -> Issued {
-        let key = KeyPair::generate().expect("a key pair");
-        let params = leaf_params(common_name, not_before, not_after);
-        let certificate = self.sign_leaf(params.clone(), &key, Some(alt_signer));
-        self.issued(&certificate, &params, key)
-    }
-}
-
+// The hybrid authorities, and the two-pass signing they take.
 #[cfg(feature = "x509-alt")]
 mod hybrid;
 
 fn authority_params(name: &str) -> CertificateParams {
-    let mut params = CertificateParams::new(Vec::<String>::new()).expect("params");
+    let mut params =
+        CertificateParams::new(Vec::<String>::new()).expect("an authority's params should be made");
     params.distinguished_name.push(DnType::CommonName, name);
     params
         .distinguished_name
@@ -352,7 +302,8 @@ fn authority_params(name: &str) -> CertificateParams {
 }
 
 fn leaf_params(common_name: &str, not_before: i64, not_after: i64) -> CertificateParams {
-    let mut params = CertificateParams::new(vec![common_name.to_string()]).expect("params");
+    let mut params = CertificateParams::new(vec![common_name.to_string()])
+        .expect("a leaf's params should be made for its common name");
     params
         .distinguished_name
         .push(DnType::CommonName, common_name);
@@ -368,7 +319,7 @@ fn leaf_params(common_name: &str, not_before: i64, not_after: i64) -> Certificat
 }
 
 fn instant(seconds: i64) -> OffsetDateTime {
-    OffsetDateTime::from_unix_timestamp(seconds).expect("an instant")
+    OffsetDateTime::from_unix_timestamp(seconds).expect("the seconds should be an instant")
 }
 
 /// A serial no two certificates share within a process.

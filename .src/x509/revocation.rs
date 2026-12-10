@@ -74,15 +74,18 @@ impl Revocation {
     pub(super) fn options<'a>(
         lists: &'a [&'a CertRevocationList<'a>],
     ) -> Result<RevocationOptions<'a>, AuthenticateError> {
-        RevocationOptionsBuilder::new(lists)
-            .map(|builder| {
-                builder
-                    .with_depth(RevocationCheckDepth::Chain)
-                    .with_status_policy(UnknownStatusPolicy::Deny)
-                    .with_expiration_policy(ExpirationPolicy::Enforce)
-                    .build()
-            })
-            .map_err(|_| AuthenticateError::new("revocation was asked for and no list is held"))
+        // webpki's `CrlsRequired` says only that no list was given, as the
+        // words do.
+        let Ok(builder) = RevocationOptionsBuilder::new(lists) else {
+            return Err(AuthenticateError::new(
+                "revocation was asked for and no list is held",
+            ));
+        };
+        Ok(builder
+            .with_depth(RevocationCheckDepth::Chain)
+            .with_status_policy(UnknownStatusPolicy::Deny)
+            .with_expiration_policy(ExpirationPolicy::Enforce)
+            .build())
     }
 }
 
@@ -100,27 +103,28 @@ mod tests {
         let root = Authority::root("Party Root");
         let revoked = root.issue("party-x.example", NOW - DAY, NOW + DAY);
         let fine = root.issue("party-y.example", NOW - DAY, NOW + DAY);
-        let lists = Revocation::from_pem(&root.crl(&[&revoked], NOW)).expect("a list");
-        let anchors = Anchors::from_pem(&root.pem()).expect("anchors");
+        let lists =
+            Revocation::from_pem(&root.crl(&[&revoked], NOW)).expect("the minted list should read");
+        let anchors = Anchors::from_pem(&root.pem()).expect("the root should read as an anchor");
 
         let failure = verify(
-            &Chain::from_pem(&revoked.pem).expect("a chain"),
+            &Chain::from_pem(&revoked.pem).expect("the minted chain should read"),
             &anchors,
             Usage::ClientAuth,
             Some(&lists),
             NOW,
         )
-        .expect_err("revoked");
+        .expect_err("a revoked certificate should be refused");
         assert!(failure.message.contains("revoked"), "{failure}");
 
         verify(
-            &Chain::from_pem(&fine.pem).expect("a chain"),
+            &Chain::from_pem(&fine.pem).expect("the minted chain should read"),
             &anchors,
             Usage::ClientAuth,
             Some(&lists),
             NOW,
         )
-        .expect("not revoked");
+        .expect("a certificate the list does not name should verify");
     }
 
     #[test]
@@ -128,17 +132,18 @@ mod tests {
         let root = Authority::root("Party Root");
         let other = Authority::root("Other Root");
         let issued = root.issue("party-x.example", NOW - DAY, NOW + DAY);
-        let lists = Revocation::from_pem(&other.crl(&[], NOW)).expect("a list");
-        let anchors = Anchors::from_pem(&root.pem()).expect("anchors");
+        let lists =
+            Revocation::from_pem(&other.crl(&[], NOW)).expect("the minted list should read");
+        let anchors = Anchors::from_pem(&root.pem()).expect("the root should read as an anchor");
 
         let failure = verify(
-            &Chain::from_pem(&issued.pem).expect("a chain"),
+            &Chain::from_pem(&issued.pem).expect("the minted chain should read"),
             &anchors,
             Usage::ClientAuth,
             Some(&lists),
             NOW,
         )
-        .expect_err("unknown status");
+        .expect_err("a certificate of unknown status should be refused");
         assert!(failure.message.contains("no revocation list"), "{failure}");
     }
 
@@ -148,17 +153,18 @@ mod tests {
         // for it, so it cannot say the certificate was not revoked since.
         let root = Authority::root("Party Root");
         let issued = root.issue("party-x.example", NOW - DAY, NOW + DAY);
-        let lists = Revocation::from_pem(&root.crl(&[], NOW - 3 * DAY)).expect("a list");
-        let anchors = Anchors::from_pem(&root.pem()).expect("anchors");
+        let lists = Revocation::from_pem(&root.crl(&[], NOW - 3 * DAY))
+            .expect("the minted list should read");
+        let anchors = Anchors::from_pem(&root.pem()).expect("the root should read as an anchor");
 
         let failure = verify(
-            &Chain::from_pem(&issued.pem).expect("a chain"),
+            &Chain::from_pem(&issued.pem).expect("the minted chain should read"),
             &anchors,
             Usage::ClientAuth,
             Some(&lists),
             NOW,
         )
-        .expect_err("an expired list");
+        .expect_err("a list past its next update should be refused");
         assert!(
             failure.message.contains("revocation list has expired"),
             "{failure}"
@@ -167,7 +173,8 @@ mod tests {
 
     #[test]
     fn text_with_no_crl_block_is_not_a_revocation_list() {
-        let failure = Revocation::from_pem("MIIB").expect_err("not a list");
+        let failure =
+            Revocation::from_pem("MIIB").expect_err("text with no CRL block should not be a list");
         assert!(failure.message.contains("no X509 CRL block"), "{failure}");
     }
 }

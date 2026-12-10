@@ -12,7 +12,10 @@
 
 pub use identify::mechanism::*;
 
-use xcore::{Assurance::*, IdentityClass::*, Layer::*, Mechanism};
+use xcore::Assurance::Authenticates;
+use xcore::IdentityClass::{HighAssurance, SharedSecret};
+use xcore::Layer::Transport;
+use xcore::Mechanism;
 
 /// The module these are declared by.
 const MODULE: &str = env!("CARGO_PKG_NAME");
@@ -69,6 +72,7 @@ pub fn declared() -> Vec<Mechanism> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xcore::IdentityClass::Anonymous;
 
     #[test]
     fn a_drop_folder_is_an_identity_rather_than_the_absence_of_one() {

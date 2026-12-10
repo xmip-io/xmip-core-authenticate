@@ -43,26 +43,37 @@ mod tests {
     use super::*;
     use crate::x509::mint::Authority;
     use crate::x509::{Anchors, Chain, Usage, verify};
+    use std::assert_matches;
 
     #[test]
     fn a_path_holds_until_its_first_certificate_ends_an_intermediate_included() {
         let root = Authority::root("validity test root");
         let issuing = root.intermediate_ending("validity test issuing", 1_750_000_000);
         let issued = issuing.issue("alice", 1_700_000_000, 1_800_000_000);
-        let chain = Chain::from_pem(&issued.pem).expect("a chain");
-        let anchors = Anchors::from_pem(&root.pem()).expect("anchors");
-        let path =
-            verify(&chain, &anchors, Usage::ClientAuth, None, 1_720_000_000).expect("verified");
-        assert_eq!(not_after_of(chain.leaf()).expect("read"), 1_800_000_000);
-        assert_eq!(path.not_after().expect("read"), 1_750_000_000);
+        let chain = Chain::from_pem(&issued.pem).expect("the minted chain should read");
+        let anchors = Anchors::from_pem(&root.pem()).expect("the root should read as an anchor");
+        let path = verify(&chain, &anchors, Usage::ClientAuth, None, 1_720_000_000)
+            .expect("the path should verify inside every window");
+        assert_eq!(
+            not_after_of(chain.leaf()).expect("the minted certificates should read as X.509"),
+            1_800_000_000
+        );
+        assert_eq!(
+            path.not_after()
+                .expect("the minted certificates should read as X.509"),
+            1_750_000_000
+        );
     }
 
     #[test]
     fn a_certificate_says_when_it_ends_and_bytes_that_are_none_are_refused() {
         let authority = Authority::root("validity test authority");
         let issued = authority.issue("alice", 1_700_000_000, 1_800_000_000);
-        let chain = Chain::from_pem(&issued.pem).expect("a chain");
-        assert_eq!(not_after_of(chain.leaf()).expect("read"), 1_800_000_000);
-        assert!(not_after_of(&[1u8, 2, 3]).is_err());
+        let chain = Chain::from_pem(&issued.pem).expect("the minted chain should read");
+        assert_eq!(
+            not_after_of(chain.leaf()).expect("the minted certificates should read as X.509"),
+            1_800_000_000
+        );
+        assert_matches!(not_after_of(&[1u8, 2, 3]), Err(_));
     }
 }

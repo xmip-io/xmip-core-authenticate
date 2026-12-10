@@ -59,6 +59,7 @@ impl Authenticator for Handshake {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     fn presented(handshake: Option<&str>) -> Presented {
         let claim = Presented::passed(mechanism::mutual_tls(), "CN=party-x.example");
@@ -77,16 +78,18 @@ mod tests {
 
     #[test]
     fn a_claim_the_transport_did_not_vouch_for_or_naming_no_one_is_refused() {
-        let failure = Handshake.verify(&presented(None)).expect_err("no proof");
+        let failure = Handshake
+            .verify(&presented(None))
+            .expect_err("a claim without the handshake's proof should be refused");
         assert!(failure.message.contains("did not say"), "{failure}");
 
         let failure = Handshake
             .verify(&presented(Some("requested")))
-            .expect_err("not verified");
+            .expect_err("a handshake only requested should be refused");
         assert!(failure.message.contains("'requested'"), "{failure}");
 
         let nameless = Presented::passed(mechanism::mutual_tls(), " ")
             .with_proof(MUTUAL_TLS_HANDSHAKE, VERIFIED);
-        assert!(Handshake.verify(&nameless).is_err());
+        assert_matches!(Handshake.verify(&nameless), Err(_));
     }
 }

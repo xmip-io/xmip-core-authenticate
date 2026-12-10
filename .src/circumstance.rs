@@ -58,6 +58,7 @@ impl Authenticator for Circumstance {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn an_inferred_circumstance_is_claimed() {
@@ -70,10 +71,12 @@ mod tests {
     #[test]
     fn a_circumstance_a_sender_passed_or_naming_no_place_is_refused() {
         let passed = Presented::passed(mechanism::circumstance(), "file:///in/order.edi");
-        let refused = Circumstance.verify(&passed).expect_err("passed");
+        let refused = Circumstance
+            .verify(&passed)
+            .expect_err("a passed circumstance should be refused");
         assert!(refused.message.contains("passed"), "{}", refused.message);
 
         let nowhere = Presented::inferred(mechanism::circumstance(), " ");
-        assert!(Circumstance.verify(&nowhere).is_err());
+        assert_matches!(Circumstance.verify(&nowhere), Err(_));
     }
 }

@@ -1,3 +1,4 @@
+use std::assert_matches;
 use xcore::{Assurance, IdentityClass, Layer, Mechanism};
 
 use super::*;
@@ -43,8 +44,9 @@ impl Claiming for Echoing {
             self.asked = true;
             return Ok(Claim::Challenge(b"say it".to_vec()));
         }
-        let said =
-            core::str::from_utf8(response).map_err(|_| AuthenticateError::new("not UTF-8"))?;
+        let Ok(said) = str::from_utf8(response) else {
+            return Err(AuthenticateError::new("not UTF-8"));
+        };
         let user = self.user.as_deref().unwrap_or(said);
         Ok(Claim::Presented(
             Presented::passed(echo(), user).with_proof("echo.word", "said"),
@@ -60,11 +62,14 @@ impl Claiming for Echoing {
 struct OrdersOnly;
 
 impl Gates for OrdersOnly {
-    fn pass(&self, claim: &Presented) -> Result<(), String> {
+    fn pass(&self, claim: &Presented) -> Result<(), AuthenticateError> {
         if claim.value == "orders" && claim.proof("echo.word") == Some("said") {
             Ok(())
         } else {
-            Err(format!("the Party for '{}' may not connect", claim.value))
+            Err(AuthenticateError::new(format!(
+                "the Party for '{}' may not connect",
+                claim.value
+            )))
         }
     }
 }
@@ -81,7 +86,9 @@ const SASL: Opening<'static> = Opening::on(Channel::clear());
 fn a_claim_the_gates_pass_is_admitted_with_the_mechanisms_last_word() {
     let admit = gated();
     assert_eq!(admit.mechanisms(), ["ECHO"], "each name once");
-    let mut exchange = admit.exchange("ECHO", &SASL).expect("offered");
+    let mut exchange = admit
+        .exchange("ECHO", &SASL)
+        .expect("ECHO should be offered");
     assert_eq!(exchange.step(b""), Answer::Challenge(b"say it".to_vec()));
     assert_eq!(
         exchange.step(b"orders"),
@@ -97,24 +104,30 @@ fn a_claim_the_gates_pass_is_admitted_with_the_mechanisms_last_word() {
 fn a_claim_names_the_user_the_opening_carried() {
     let admit = gated();
     let opening = Opening::on(Channel::protected()).for_user("orders");
-    let mut exchange = admit.exchange("ECHO", &opening).expect("offered");
+    let mut exchange = admit
+        .exchange("ECHO", &opening)
+        .expect("ECHO should be offered");
     exchange.step(b"");
-    assert!(matches!(
+    assert_matches!(
         exchange.step(b"invoices"),
         Answer::Admitted { user, .. } if user == "orders"
-    ));
+    );
 }
 
 #[test]
 fn a_claim_the_gates_refuse_and_a_response_that_does_not_read_are_refused_in_words() {
     let admit = gated();
-    let mut exchange = admit.exchange("ECHO", &SASL).expect("offered");
+    let mut exchange = admit
+        .exchange("ECHO", &SASL)
+        .expect("ECHO should be offered");
     exchange.step(b"");
     assert_eq!(
         exchange.step(b"invoices"),
         Answer::Refused("the Party for 'invoices' may not connect".to_string())
     );
-    let mut exchange = admit.exchange("ECHO", &SASL).expect("offered");
+    let mut exchange = admit
+        .exchange("ECHO", &SASL)
+        .expect("ECHO should be offered");
     exchange.step(b"");
     assert_eq!(
         exchange.step(&[0xff]),
@@ -166,21 +179,29 @@ fn a_far_end_standing_alone_passes_only_what_its_mechanisms_authenticator_proves
         let authenticator: Arc<dyn Authenticator> = Arc::new(Concluding(concluded));
         Proving(vec![authenticator])
     };
-    assert_eq!(proving(Ok(Verified::Proven)).pass(&claim), Ok(()));
+    proving(Ok(Verified::Proven))
+        .pass(&claim)
+        .expect("a proven claim should pass");
     let claimed = proving(Ok(Verified::Claimed))
         .pass(&claim)
-        .expect_err("claimed is not proven");
+        .expect_err("a claim that is only claimed should not pass");
     assert!(
-        claimed.contains("the echo gate does not prove 'orders'"),
+        claimed
+            .message
+            .contains("the echo gate does not prove 'orders'"),
         "{claimed}"
     );
+    let refused = proving(Err("40102: the signature does not match"))
+        .pass(&claim)
+        .expect_err("a claim the authenticator refuses should not pass");
     assert_eq!(
-        proving(Err("40102: the signature does not match")).pass(&claim),
-        Err("40102: the signature does not match".to_string()),
+        refused.message, "40102: the signature does not match",
         "the authenticator's words as they are"
     );
-    let none = Proving(Vec::new()).pass(&claim).expect_err("no gate");
-    assert!(none.contains("no gate here checks it"), "{none}");
+    let none = Proving(Vec::new())
+        .pass(&claim)
+        .expect_err("a claim no gate checks should not pass");
+    assert!(none.message.contains("no gate here checks it"), "{none}");
     assert_eq!(
         format!("{:?}", proving(Ok(Verified::Proven))),
         "Proving([\"echo\"])"
