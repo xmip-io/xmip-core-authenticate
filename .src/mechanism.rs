@@ -95,6 +95,6 @@ mod tests {
         let collected = xcore::mechanism::Declared::collect(declared.clone());
         assert!(collected.is_ok(), "{collected:?}");
         assert!(declared.contains(&circumstance()));
-        assert!(declared.contains(&identify::mechanism::mutual_tls()));
+        assert!(declared.contains(&mutual_tls()));
     }
 }
