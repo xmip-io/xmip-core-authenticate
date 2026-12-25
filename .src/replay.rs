@@ -76,8 +76,65 @@ impl Replay {
     }
 }
 
+/// One admission per authenticated request within its signed time window.
+/// All clones serving a Location share the spent signatures.
+#[derive(Clone)]
+pub struct Signed {
+    clock: std::sync::Arc<crate::clock::Clock>,
+    spent: std::sync::Arc<Replay>,
+}
+
+impl std::fmt::Debug for Signed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Signed").finish_non_exhaustive()
+    }
+}
+
+impl Default for Signed {
+    fn default() -> Self {
+        Self::new(crate::clock::Clock::system(15 * 60))
+    }
+}
+
+impl Signed {
+    /// Use the verifier's configured clock and permitted skew.
+    #[must_use]
+    pub fn new(clock: crate::clock::Clock) -> Self {
+        Self {
+            clock: std::sync::Arc::new(clock),
+            spent: std::sync::Arc::default(),
+        }
+    }
+
+    /// Check a proven signature in canonical form, spending it only
+    /// after the timestamp is accepted. A full cache fails closed.
+    #[must_use]
+    pub fn admit(&self, signature: &[u8], signed: i64) -> bool {
+        let now = self.clock.now();
+        let skew = self.clock.leeway().max(0);
+        let until = signed.saturating_add(skew);
+        now >= signed.saturating_sub(skew)
+            && now <= until
+            && self
+                .spent
+                .spend(&codec::hex::encode(signature), until, now)
+                .is_ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn signatures_expire_and_only_one_clone_can_spend_them() {
+        let gate = Signed::new(crate::clock::Clock::system(10).reading(|| 100));
+        assert!(!gate.admit(b"one", 89));
+        assert!(!gate.admit(b"one", 111));
+        let other = gate.clone();
+        assert!(gate.admit(b"one", 90));
+        assert!(!other.admit(b"one", 90));
+        assert!(gate.admit(b"two", 110));
+    }
+
     use super::*;
 
     #[test]
