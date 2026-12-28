@@ -77,13 +77,14 @@ impl fmt::Display for Form {
 /// built by the transport as it connects: whether TLS protects it. A
 /// mechanism whose standard forbids it on a clear channel refuses there —
 /// SASL PLAIN (RFC 4616 section 5) — rather than say its secret in the
-/// clear. And how many iterations its far side may ask a password to be
+/// clear, except to this machine. And how many iterations its far side may ask a password to be
 /// hashed with, which the Location bounds. More facts, a channel binding
 /// among them, come as mechanisms ask.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Channel {
     protected: bool,
+    this_machine: bool,
     most_iterations: u32,
 }
 
@@ -112,8 +113,25 @@ impl Channel {
     pub const fn protected_if(protected: bool) -> Self {
         Self {
             protected,
+            this_machine: false,
             most_iterations: Self::MOST_ITERATIONS,
         }
+    }
+
+    /// The same, its far end on this machine where `this_machine` says the
+    /// address connected to is a loopback one.
+    #[must_use]
+    pub const fn to_this_machine_if(mut self, this_machine: bool) -> Self {
+        self.this_machine = this_machine;
+        self
+    }
+
+    /// Whether a secret said on it as it is held stays with the two ends:
+    /// TLS protects it, or its far end is this machine and nobody is on the
+    /// path. What [`super::kept_secret`] holds every presenter to.
+    #[must_use]
+    pub const fn keeps_a_secret(self) -> bool {
+        self.protected || self.this_machine
     }
 
     /// The same, its far side asking for `iterations` at most.

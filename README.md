@@ -72,7 +72,9 @@ the secret proving it, says what goes in the frame a `Step` at a time,
 answering the far side's challenge. The transport keeps only the framing.
 A presenter is told the `Channel` it presents on, and one whose standard
 forbids a clear channel refuses there, as SASL PLAIN does (RFC 4616
-section 5). What it says, `Said`, is never printed and is zeroed as it is
+section 5), except to this machine: `localhost` or a loopback address, where
+nobody is on the path. That one rule is `present::kept_secret`, and every
+presenter that says a secret as it is held asks it. What it says, `Said`, is never printed and is zeroed as it is
 dropped.
 
 `Presenters` is what the composition root hands the runtime: every

@@ -50,9 +50,7 @@ impl Presenter for Key {
         if !self.forms().contains(&form) {
             return Err(unpresented(&self.mechanism(), form));
         }
-        if !channel.is_protected() {
-            return Err(clear_refused(&self.mechanism(), form, "a test's own rule"));
-        }
+        kept_secret(&self.mechanism(), form, *channel, "a test's own rule")?;
         let key = identity.held(SecretKind::Password, "test-key")?;
         Ok(Once::saying(Said::from(key.to_string())))
     }
@@ -176,6 +174,10 @@ fn a_one_shot_says_its_secret_once_and_is_never_printed() {
         .expect_err("a clear channel should be refused");
     assert!(clear.message.contains("this one is clear"), "{clear}");
     assert!(!clear.message.contains(&value), "{clear}");
+    let here = Channel::clear().to_this_machine_if(true);
+    assert!(!here.is_protected(), "no TLS is claimed");
+    Key.said(identity, KEY, &here)
+        .expect("a clear channel to this machine should carry it");
 
     let certificate = secret(
         "party-x.tls",

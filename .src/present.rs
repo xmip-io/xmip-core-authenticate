@@ -170,6 +170,14 @@ pub trait Exchange: Send {
     /// In words never saying the secret: the challenge does not read, or a
     /// far side that proves itself back did not.
     fn step(&mut self, challenge: &[u8]) -> Result<Step, AuthenticateError>;
+
+    /// The key both ends hold once the far side's last challenge was
+    /// answered, for a protocol that signs its own messages by it, as SMB
+    /// does. `None` before then, and, as by default, where the mechanism
+    /// agrees none.
+    fn session_key(&self) -> Option<&[u8]> {
+        None
+    }
 }
 
 /// The outward side of one mechanism, in the module that checks it inward.
@@ -193,7 +201,7 @@ pub trait Presenter: Send + Sync {
     ///
     /// In words never saying the secret: `form` is not one of
     /// [`Presenter::forms`], the channel is clear and the mechanism's
-    /// standard forbids that ([`clear_refused`]), or the identity cannot be
+    /// standard forbids that ([`kept_secret`]), or the identity cannot be
     /// presented — a secret of another kind, a value the mechanism cannot
     /// carry.
     #[expect(
@@ -258,15 +266,27 @@ pub fn unpresented(mechanism: &Mechanism, form: Form) -> AuthenticateError {
     AuthenticateError::new(format!("{} is not presented in {form}", mechanism.name()))
 }
 
-/// `form` refused on a clear channel, which `standard` forbids for it:
-/// what a presenter answers rather than say its secret in the clear.
-#[must_use]
-pub fn clear_refused(mechanism: &Mechanism, form: Form, standard: &str) -> AuthenticateError {
-    AuthenticateError::new(format!(
-        "{} in {form} is presented on a channel TLS protects alone ({standard}), and this \
-         one is clear",
+/// The one rule for a secret a presenter says as it is held, in `form` or
+/// in what whoever reads it can use: on a channel that keeps it
+/// ([`Channel::keeps_a_secret`]), and refused on any other, `standard` why.
+/// Every presenter that says one asks it first.
+///
+/// # Errors
+/// Where the channel is clear and its far end is not this machine.
+pub fn kept_secret(
+    mechanism: &Mechanism,
+    form: Form,
+    channel: Channel,
+    standard: &str,
+) -> Result<(), AuthenticateError> {
+    if channel.keeps_a_secret() {
+        return Ok(());
+    }
+    Err(AuthenticateError::new(format!(
+        "{} in {form} is presented on a channel TLS protects alone ({standard}), or to this \
+         machine, and this one is clear",
         mechanism.name()
-    ))
+    )))
 }
 
 /// The presenters a build links: what the composition root hands in
