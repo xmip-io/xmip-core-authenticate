@@ -32,11 +32,15 @@
 //! plays the client.
 
 use codec::digest::{Sha, pbkdf2_hmac_sha256, sha256};
-use codec::{constant_time, hex, random};
-use std::collections::{BTreeSet, HashMap};
+use codec::{hex, random};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 use crate::zeroed::{self, Zeroizing};
+use verifier::shape;
+pub use verifier::{Verifier, client_key, salted_password, salted_password_under, server_key};
+
+mod verifier;
 
 /// The iteration count a store derives with unless configured otherwise.
 /// OWASP's 2023 figure for PBKDF2-HMAC-SHA256; a test uses far fewer.
@@ -55,152 +59,6 @@ pub const SALT_LENGTH: usize = 16;
 pub const MD5: &str = "MD5";
 pub const SHA_256: &str = "SHA-256";
 
-/// RFC 5802's `SaltedPassword`: PBKDF2-HMAC-SHA256 of `password`, one
-/// 32-byte block (`codec::digest`). Zero iterations are taken as one.
-#[must_use]
-pub fn salted_password(password: &[u8], salt: &[u8], iterations: u32) -> [u8; KEY_LENGTH] {
-    let mut salted = [0; KEY_LENGTH];
-    pbkdf2_hmac_sha256(password, salt, iterations, &mut salted);
-    salted
-}
-
-/// `SaltedPassword := Hi(password, salt, i)` under `sha`: PBKDF2 under its
-/// HMAC, one block of its length. Zero iterations are taken as one. It
-/// proves the password as well as the password does, so it is zeroed as it
-/// is dropped.
-#[must_use]
-pub fn salted_password_under(
-    sha: Sha,
-    password: &[u8],
-    salt: &[u8],
-    iterations: u32,
-) -> Zeroizing<Vec<u8>> {
-    let mut salted = Zeroizing::new(vec![0; sha.length()]);
-    sha.pbkdf2(password, salt, iterations, &mut salted);
-    salted
-}
-
-/// `ClientKey := HMAC(SaltedPassword, "Client Key")`, zeroed as it is
-/// dropped: whoever holds it can sign a client's proof.
-#[must_use]
-pub fn client_key(sha: Sha, salted: &[u8]) -> Zeroizing<Vec<u8>> {
-    Zeroizing::new(sha.hmac(salted, b"Client Key"))
-}
-
-/// `ServerKey := HMAC(SaltedPassword, "Server Key")`, zeroed as it is
-/// dropped: whoever holds it can sign as the server.
-#[must_use]
-pub fn server_key(sha: Sha, salted: &[u8]) -> Zeroizing<Vec<u8>> {
-    Zeroizing::new(sha.hmac(salted, b"Server Key"))
-}
-
-/// What the store holds for one username under one hash: RFC 5802 section
-/// 3's four values.
-///
-/// `StoredKey = H(HMAC(SaltedPassword, "Client Key"))` and
-/// `ServerKey = HMAC(SaltedPassword, "Server Key")`, where
-/// `SaltedPassword = PBKDF2(password, salt, iterations)`.
-#[derive(Clone, Eq, PartialEq)]
-pub struct Verifier {
-    sha: Sha,
-    salt: Vec<u8>,
-    iterations: u32,
-    stored_key: Zeroizing<Vec<u8>>,
-    server_key: Zeroizing<Vec<u8>>,
-}
-
-/// The hash and the iteration count: never the keys.
-impl fmt::Debug for Verifier {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Verifier")
-            .field("sha", &self.sha)
-            .field("iterations", &self.iterations)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Verifier {
-    /// Derive a SHA-256 verifier from a password. The password is not kept.
-    #[must_use]
-    pub fn derive(password: &str, salt: &[u8], iterations: u32) -> Self {
-        Self::derive_under(Sha::Sha256, password, salt, iterations)
-    }
-
-    /// Derive a verifier under `sha` from a password. The password is not
-    /// kept.
-    #[must_use]
-    pub fn derive_under(sha: Sha, password: &str, salt: &[u8], iterations: u32) -> Self {
-        let salted = salted_password_under(sha, password.as_bytes(), salt, iterations);
-        Self {
-            sha,
-            salt: salt.to_vec(),
-            iterations,
-            stored_key: Zeroizing::new(sha.digest(&client_key(sha, &salted))),
-            server_key: server_key(sha, &salted),
-        }
-    }
-
-    /// From the four values as configuration holds them, under `sha`.
-    #[must_use]
-    pub fn from_keys(
-        sha: Sha,
-        salt: &[u8],
-        iterations: u32,
-        stored_key: &[u8],
-        server_key: &[u8],
-    ) -> Self {
-        Self {
-            sha,
-            salt: salt.to_vec(),
-            iterations,
-            stored_key: Zeroizing::new(stored_key.to_vec()),
-            server_key: Zeroizing::new(server_key.to_vec()),
-        }
-    }
-
-    /// The hash it was derived under.
-    #[must_use]
-    pub const fn sha(&self) -> Sha {
-        self.sha
-    }
-
-    #[must_use]
-    pub fn salt(&self) -> &[u8] {
-        &self.salt
-    }
-
-    #[must_use]
-    pub const fn iterations(&self) -> u32 {
-        self.iterations
-    }
-
-    #[must_use]
-    pub fn stored_key(&self) -> &[u8] {
-        &self.stored_key
-    }
-
-    #[must_use]
-    pub fn server_key(&self) -> &[u8] {
-        &self.server_key
-    }
-
-    /// Whether `password` is the one this was derived from, in constant time
-    /// once the derivation is done.
-    #[must_use]
-    pub fn matches(&self, password: &str) -> bool {
-        let salted =
-            salted_password_under(self.sha, password.as_bytes(), &self.salt, self.iterations);
-        self.proves(&client_key(self.sha, &salted))
-    }
-
-    /// Whether `client_key` — recovered from a SCRAM `ClientProof` — is the
-    /// one behind the `StoredKey`.
-    #[must_use]
-    pub fn proves(&self, client_key: &[u8]) -> bool {
-        constant_time::equal(&self.sha.digest(client_key), &self.stored_key)
-    }
-}
-
 /// Salted verifiers keyed by username and hash, and `HA1` per realm for
 /// Digest.
 ///
@@ -215,9 +73,11 @@ pub struct CredentialStore {
     /// Each username's `HA1`s: the realm, the algorithm, the `HA1`, which
     /// proves a Digest response as well as the password does.
     ha1: HashMap<String, Vec<(String, String, Zeroizing<String>)>>,
-    /// Verified against when the username is unknown, so that an unknown
-    /// name costs the same time as a wrong password.
-    decoy: Verifier,
+    /// How many verifiers are held of each hash, salt length and iteration
+    /// count: what [`CredentialStore::decoy`] draws an unknown name's from.
+    shapes: BTreeMap<(Sha, usize, u32), u64>,
+    /// What an unknown name's decoy is derived under, this store's alone.
+    unknown: Zeroizing<[u8; KEY_LENGTH]>,
 }
 
 /// The iteration count and how many are enrolled: never a key or an `HA1`.
@@ -250,7 +110,8 @@ impl CredentialStore {
             iterations,
             verifiers: HashMap::new(),
             ha1: HashMap::new(),
-            decoy: Verifier::derive("", &random::array::<SALT_LENGTH>(), iterations),
+            shapes: BTreeMap::new(),
+            unknown: Zeroizing::new(random::array()),
         }
     }
 
@@ -291,8 +152,48 @@ impl CredentialStore {
     /// Enroll a verifier derived elsewhere, under its hash.
     pub fn insert_verifier(&mut self, username: &str, verifier: Verifier) {
         let held = self.verifiers.entry(username.to_string()).or_default();
-        held.retain(|kept| kept.sha() != verifier.sha());
+        if let Some(at) = held.iter().position(|kept| kept.sha() == verifier.sha()) {
+            let replaced = held.swap_remove(at);
+            if let Some(count) = self.shapes.get_mut(&shape(&replaced)) {
+                *count = count.saturating_sub(1);
+            }
+        }
+        let count = self.shapes.entry(shape(&verifier)).or_default();
+        *count = count.saturating_add(1);
         held.push(verifier);
+    }
+
+    /// The salt and the iteration count a name this store does not hold
+    /// under `sha` is answered with: the same for one name each time, and
+    /// the count and the salt's length drawn from those the store holds
+    /// under `sha`, each as often as it is held, so neither tells an
+    /// unknown name from an enrolled one. Where none is held, what an
+    /// enrollment here would take.
+    #[must_use]
+    pub fn decoy(&self, sha: Sha, username: &str) -> (Vec<u8>, u32) {
+        let seed = Zeroizing::new(Sha::Sha256.hmac(&*self.unknown, username.as_bytes()));
+        let held = || {
+            self.shapes
+                .iter()
+                .filter(move |((under, ..), _)| *under == sha)
+        };
+        let total = held().fold(0u64, |total, (_, count)| total.saturating_add(*count));
+        let number = seed
+            .first_chunk()
+            .map_or(0, |first| u64::from_be_bytes(*first));
+        let (mut length, mut iterations) = (SALT_LENGTH, self.iterations);
+        if let Some(mut left) = number.checked_rem(total) {
+            for ((_, salt, count), held) in held() {
+                if left < *held {
+                    (length, iterations) = (*salt, *count);
+                    break;
+                }
+                left = left.saturating_sub(*held);
+            }
+        }
+        let mut salt = vec![0; length];
+        pbkdf2_hmac_sha256(&seed, b"salt", 1, &mut salt);
+        (salt, iterations)
     }
 
     /// The SHA-256 verifier enrolled under `username`.
@@ -326,8 +227,9 @@ impl CredentialStore {
     /// Whether `password` is the one enrolled under `username`, by its
     /// SHA-256 verifier.
     ///
-    /// Takes the same time for an unknown name as for a wrong password, so
-    /// the store does not say which names it knows.
+    /// An unknown name is hashed as a wrong password is, by the iterations
+    /// of its decoy ([`CredentialStore::decoy`]), so the time does not say
+    /// which names the store knows.
     #[must_use]
     pub fn verify(&self, username: &str, password: &str) -> bool {
         if let Some(verifier) = self.verifier(username) {
@@ -335,7 +237,9 @@ impl CredentialStore {
         } else {
             // The decoy's answer is dropped and its derivation still made:
             // `black_box` keeps the compiler from leaving it out.
-            std::hint::black_box(self.decoy.matches(password));
+            let (salt, iterations) = self.decoy(Sha::Sha256, username);
+            let decoy = Verifier::from_keys(Sha::Sha256, &salt, iterations, &[], &[]);
+            std::hint::black_box(decoy.matches(password));
             false
         }
     }
@@ -412,6 +316,37 @@ mod tests {
         assert!(!store.verify("bob", "pencil"));
         assert!(!store.contains("bob"));
         assert_eq!(store.usernames().collect::<Vec<_>>(), ["alice"]);
+    }
+
+    #[test]
+    fn an_unknown_names_decoy_is_drawn_from_what_the_store_holds_and_stays_its_own() {
+        let mut store = CredentialStore::with_iterations(7);
+        assert_eq!(store.decoy(Sha::Sha256, "mallory").1, 7, "none held");
+        // Imported, as Kafka and PostgreSQL keep them, over an earlier one.
+        store.insert("alice", "pencil");
+        for (name, salt, iterations) in [("alice", 16, 3), ("bob", 24, 5)] {
+            let verifier = Verifier::derive("pencil", &vec![1; salt], iterations);
+            store.insert_verifier(name, verifier);
+        }
+        store.insert_under(Sha::Sha512, "carol", "pencil");
+        let mut drawn = BTreeSet::new();
+        for unknown in 0..64 {
+            let name = format!("mallory{unknown}");
+            let decoy = store.decoy(Sha::Sha256, &name);
+            assert_eq!(
+                decoy,
+                store.decoy(Sha::Sha256, &name),
+                "one name, one decoy"
+            );
+            drawn.insert((decoy.0.len(), decoy.1));
+            assert_eq!(store.decoy(Sha::Sha512, &name).1, 7, "that hash's own");
+        }
+        assert_eq!(drawn, BTreeSet::from([(16, 3), (24, 5)]));
+        assert_ne!(
+            store.decoy(Sha::Sha512, "mallory").0,
+            store.decoy(Sha::Sha512, "eve").0
+        );
+        assert!(!store.verify("mallory", "pencil"));
     }
 
     #[test]

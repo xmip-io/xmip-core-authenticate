@@ -77,24 +77,32 @@ impl fmt::Display for Form {
 /// built by the transport as it connects: whether TLS protects it. A
 /// mechanism whose standard forbids it on a clear channel refuses there —
 /// SASL PLAIN (RFC 4616 section 5) — rather than say its secret in the
-/// clear. More facts, a channel binding among them, come as mechanisms ask.
+/// clear. And how many iterations its far side may ask a password to be
+/// hashed with, which the Location bounds. More facts, a channel binding
+/// among them, come as mechanisms ask.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Channel {
     protected: bool,
+    most_iterations: u32,
 }
 
 impl Channel {
+    /// The most iterations a far side may ask a password to be hashed with
+    /// unless the Location says otherwise: over the 600,000 this estate's
+    /// own store derives with, and about a second of a thread's time.
+    pub const MOST_ITERATIONS: u32 = 1_000_000;
+
     /// A channel TLS protects.
     #[must_use]
     pub const fn protected() -> Self {
-        Self { protected: true }
+        Self::protected_if(true)
     }
 
     /// A channel nothing protects.
     #[must_use]
     pub const fn clear() -> Self {
-        Self { protected: false }
+        Self::protected_if(false)
     }
 
     /// A channel TLS protects where `protected` says it does, as a
@@ -102,7 +110,24 @@ impl Channel {
     /// otherwise.
     #[must_use]
     pub const fn protected_if(protected: bool) -> Self {
-        Self { protected }
+        Self {
+            protected,
+            most_iterations: Self::MOST_ITERATIONS,
+        }
+    }
+
+    /// The same, its far side asking for `iterations` at most.
+    #[must_use]
+    pub const fn hashing_at_most(mut self, iterations: u32) -> Self {
+        self.most_iterations = iterations;
+        self
+    }
+
+    /// The most iterations its far side may ask a password to be hashed
+    /// with.
+    #[must_use]
+    pub const fn most_iterations(self) -> u32 {
+        self.most_iterations
     }
 
     /// Whether TLS protects it.
