@@ -4,7 +4,7 @@ use xcore::{Assurance, IdentityClass, Layer, SecretName};
 use super::*;
 
 /// A mechanism a test declares, as its module would.
-fn declared(name: &str) -> Mechanism {
+fn declared(name: &'static str) -> Mechanism {
     Mechanism::declare(
         env!("CARGO_PKG_NAME"),
         name,
