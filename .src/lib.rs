@@ -36,6 +36,7 @@
 //! (ADR-0019, amendment 2026-11-11).
 
 pub mod account;
+pub mod address;
 pub mod admit;
 pub mod broker;
 pub mod circumstance;
@@ -56,6 +57,7 @@ pub mod zeroed;
 #[cfg(feature = "x509")]
 pub mod x509;
 
+pub use address::Address;
 pub use broker::Broker;
 pub use circumstance::Circumstance;
 pub use conclusion::Conclusion;

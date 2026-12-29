@@ -204,11 +204,6 @@ pub trait Presenter: Send + Sync {
     /// standard forbids that ([`kept_secret`]), or the identity cannot be
     /// presented — a secret of another kind, a value the mechanism cannot
     /// carry.
-    #[expect(
-        clippy::trivially_copy_pass_by_ref,
-        reason = "every presenter implements this signature, transport's and the runtime's \
-                  included; a Channel by value is a change they all take together"
-    )]
     fn present(
         &self,
         identity: Identity<'_>,
@@ -221,10 +216,6 @@ pub trait Presenter: Send + Sync {
     /// # Errors
     ///
     /// As [`Presenter::present`], or where the presentation says nothing.
-    #[expect(
-        clippy::trivially_copy_pass_by_ref,
-        reason = "the same signature as present, which every presenter implements"
-    )]
     fn said(
         &self,
         identity: Identity<'_>,
@@ -276,7 +267,7 @@ pub fn unpresented(mechanism: &Mechanism, form: Form) -> AuthenticateError {
 pub fn kept_secret(
     mechanism: &Mechanism,
     form: Form,
-    channel: Channel,
+    channel: &Channel,
     standard: &str,
 ) -> Result<(), AuthenticateError> {
     if channel.keeps_a_secret() {

@@ -43,13 +43,16 @@ names them. Identity per technology, against the standards, is
 | `saml` | an assertion's signature and conditions | nothing |
 | `scram` | a SCRAM-SHA-256 or -512 exchange, against the stored verifiers | the same exchange, as the client |
 | `ssh-key` | an SSH signature, against the held `authorized_keys` lines | SSH public key user authentication |
-| `windows` | a user and password, through the host's SSPI | nothing |
+| `windows` | a user and password, through the host's own logon | nothing |
 
-Each module's README says what of its mechanism is not built. `pam` and
-`windows` bind no host facility yet, so each refuses every logon.
+Each module's README says what of its mechanism is not built.
 
-**What `xmip-service` links.** Inward, `mutual-tls` alone among these,
-beside `circumstance` and `broker`, which every build carries
+**What `xmip-service` links.** Inward, `mutual-tls`; a user name by its
+password, in a Basic credential or as a login takes it, and an API key, each
+proven by the secret the Party's `receive` identity names
+(`runtime::party_secret`), under the mechanisms `username` and `api-key`; and
+beside them `circumstance` and `broker`, which every build carries, and `ip`,
+a sender's address, claimed and never proven
 ([built, in the assembled service](../../../../doc/architecture/estate-map.md#arrival)):
 a Receive Location accepting any other mechanism is refused as the node
 starts, since *no authenticator this node was built with verifies it*

@@ -52,7 +52,7 @@ pub trait Admit: Send + Sync {
 
 /// What a far end knows as it opens an exchange, built by the far end.
 #[non_exhaustive]
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Opening<'a> {
     /// What protects the connection, as a presentation is told it.
     pub channel: Channel,

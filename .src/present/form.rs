@@ -2,6 +2,7 @@
 //! the channel it presents one on: what a [`super::Presenter`] is asked in.
 
 use std::fmt;
+use std::sync::Arc;
 
 /// Where a protocol carries the identity it presents: the framing a
 /// transport keeps. More may come, as protocols do.
@@ -77,15 +78,19 @@ impl fmt::Display for Form {
 /// built by the transport as it connects: whether TLS protects it. A
 /// mechanism whose standard forbids it on a clear channel refuses there —
 /// SASL PLAIN (RFC 4616 section 5) — rather than say its secret in the
-/// clear, except to this machine. And how many iterations its far side may ask a password to be
-/// hashed with, which the Location bounds. More facts, a channel binding
-/// among them, come as mechanisms ask.
+/// clear, except to this machine. How many iterations its far side may ask a
+/// password to be hashed with, which the Location bounds. And what a
+/// presentation is bound to, so one taken from this channel proves nothing on
+/// another: the service the far side is, and the certificate it proved itself
+/// by.
 #[non_exhaustive]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Channel {
     protected: bool,
     this_machine: bool,
     most_iterations: u32,
+    service: Option<Arc<str>>,
+    end_point: Option<Arc<[u8]>>,
 }
 
 impl Channel {
@@ -115,13 +120,15 @@ impl Channel {
             protected,
             this_machine: false,
             most_iterations: Self::MOST_ITERATIONS,
+            service: None,
+            end_point: None,
         }
     }
 
     /// The same, its far end on this machine where `this_machine` says the
     /// address connected to is a loopback one.
     #[must_use]
-    pub const fn to_this_machine_if(mut self, this_machine: bool) -> Self {
+    pub fn on_this_machine_if(mut self, this_machine: bool) -> Self {
         self.this_machine = this_machine;
         self
     }
@@ -130,8 +137,37 @@ impl Channel {
     /// TLS protects it, or its far end is this machine and nobody is on the
     /// path. What [`super::kept_secret`] holds every presenter to.
     #[must_use]
-    pub const fn keeps_a_secret(self) -> bool {
+    pub const fn keeps_a_secret(&self) -> bool {
         self.protected || self.this_machine
+    }
+
+    /// The same, to the service `name`, a service principal name as the
+    /// transport reaches its far side: `cifs/files.party-x.example`.
+    #[must_use]
+    pub fn reaching(mut self, name: &str) -> Self {
+        self.service = Some(name.into());
+        self
+    }
+
+    /// The same, its far side proven by the certificate whose
+    /// `tls-server-end-point` hash (RFC 5929 section 4) is `hash`.
+    #[must_use]
+    pub fn ending_at(mut self, hash: &[u8]) -> Self {
+        self.end_point = Some(hash.into());
+        self
+    }
+
+    /// The service its far side is, where the transport says one.
+    #[must_use]
+    pub fn service(&self) -> Option<&str> {
+        self.service.as_deref()
+    }
+
+    /// The hash of the certificate its far side proved itself by, where the
+    /// transport says one.
+    #[must_use]
+    pub fn end_point(&self) -> Option<&[u8]> {
+        self.end_point.as_deref()
     }
 
     /// The same, its far side asking for `iterations` at most.
@@ -144,13 +180,13 @@ impl Channel {
     /// The most iterations its far side may ask a password to be hashed
     /// with.
     #[must_use]
-    pub const fn most_iterations(self) -> u32 {
+    pub const fn most_iterations(&self) -> u32 {
         self.most_iterations
     }
 
     /// Whether TLS protects it.
     #[must_use]
-    pub const fn is_protected(self) -> bool {
+    pub const fn is_protected(&self) -> bool {
         self.protected
     }
 }

@@ -39,6 +39,15 @@ impl Revocation {
         Ok(Self { lists })
     }
 
+    /// The lists `lists`, each its DER, as a listener's `tls::Revocation`
+    /// holds them.
+    #[must_use]
+    pub fn from_der(lists: &[CertificateRevocationListDer<'static>]) -> Self {
+        Self {
+            lists: lists.to_vec(),
+        }
+    }
+
     /// How many lists the node holds.
     #[must_use]
     pub fn len(&self) -> usize {
